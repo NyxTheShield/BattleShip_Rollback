@@ -767,7 +767,8 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
 
     memset(out_parts, 0, sizeof(*out_parts));
 
-    RollbackSnapshot snapshot{};
+    static RollbackSnapshot snapshot;
+    memset(&snapshot, 0, sizeof(snapshot));
     if (!rollback_save_state(frame, &snapshot)) {
         return false;
     }
@@ -916,7 +917,8 @@ bool rollback_trace_state(std::uint32_t frame, RollbackStateTrace* out_trace)
 
     memset(out_trace, 0, sizeof(*out_trace));
 
-    RollbackSnapshot snapshot{};
+    static RollbackSnapshot snapshot;
+    memset(&snapshot, 0, sizeof(snapshot));
     if (!rollback_save_state(frame, &snapshot)) {
         return false;
     }
