@@ -439,6 +439,41 @@ bool rollback_restore_dobj_extra_state(const RollbackDObjExtraState* extra_state
     return true;
 }
 
+bool rollback_capture_fighter_dobj_if_new(RollbackSnapshot* snapshot, std::uint32_t fighter_index, DObj* dobj, std::uint32_t* dobj_count)
+{
+    if (dobj == nullptr) {
+        return true;
+    }
+    if (*dobj_count >= kRollbackMaxFighterJoints) {
+        return false;
+    }
+
+    for (std::uint32_t joint_index = 0; joint_index < *dobj_count; joint_index++) {
+        if (snapshot->fighter_joint_dobjs[fighter_index][joint_index] == dobj) {
+            return true;
+        }
+    }
+
+    const std::uint32_t current_index = (*dobj_count)++;
+
+    snapshot->fighter_joint_dobjs[fighter_index][current_index] = dobj;
+    snapshot->fighter_joint_states[fighter_index][current_index] = *dobj;
+    rollback_capture_dobj_extra_state(dobj, &snapshot->fighter_joint_extra_states[fighter_index][current_index]);
+
+    return true;
+}
+
+void rollback_capture_fighter_dobj_tree(RollbackSnapshot* snapshot, std::uint32_t fighter_index, DObj* dobj, std::uint32_t* dobj_count)
+{
+    for (DObj* current_dobj = dobj; current_dobj != nullptr && *dobj_count < kRollbackMaxFighterJoints; current_dobj = current_dobj->sib_next) {
+        rollback_capture_fighter_dobj_if_new(snapshot, fighter_index, current_dobj, dobj_count);
+
+        if (current_dobj->child != nullptr) {
+            rollback_capture_fighter_dobj_tree(snapshot, fighter_index, current_dobj->child, dobj_count);
+        }
+    }
+}
+
 void rollback_capture_fighter_dobjs(RollbackSnapshot* snapshot)
 {
     for (std::uint32_t fighter_index = 0; fighter_index < snapshot->fighter_count; fighter_index++) {
@@ -446,14 +481,17 @@ void rollback_capture_fighter_dobjs(RollbackSnapshot* snapshot)
         std::uint32_t joint_count = 0;
 
         for (std::uint32_t joint_index = 0; joint_index < kRollbackMaxFighterJoints; joint_index++) {
-            DObj* joint = fighter.joints[joint_index];
+            rollback_capture_fighter_dobj_if_new(snapshot, fighter_index, fighter.joints[joint_index], &joint_count);
+        }
 
-            if (joint != nullptr) {
-                snapshot->fighter_joint_dobjs[fighter_index][joint_count] = joint;
-                snapshot->fighter_joint_states[fighter_index][joint_count] = *joint;
-                rollback_capture_dobj_extra_state(joint, &snapshot->fighter_joint_extra_states[fighter_index][joint_count]);
-                joint_count++;
-            }
+        if (snapshot->fighter_gobjs[fighter_index] != nullptr &&
+            snapshot->fighter_gobjs[fighter_index]->obj_kind == nGCCommonAppendDObj &&
+            snapshot->fighter_gobjs[fighter_index]->obj != nullptr) {
+            rollback_capture_fighter_dobj_tree(
+                snapshot,
+                fighter_index,
+                DObjGetStruct(snapshot->fighter_gobjs[fighter_index]),
+                &joint_count);
         }
         snapshot->fighter_joint_counts[fighter_index] = joint_count;
     }
@@ -964,6 +1002,17 @@ bool rollback_trace_state(std::uint32_t frame, RollbackStateTrace* out_trace)
             trace.translate[0] = fighter.coll_data.p_translate->x;
             trace.translate[1] = fighter.coll_data.p_translate->y;
             trace.translate[2] = fighter.coll_data.p_translate->z;
+        }
+        if (object_index < snapshot.fighter_count && snapshot.fighter_gobjs[object_index] != nullptr) {
+            GObj* fighter_gobj = snapshot.fighter_gobjs[object_index];
+            trace.gobj_anim_frame = fighter_gobj->anim_frame;
+
+            if (fighter_gobj->obj_kind == nGCCommonAppendDObj && fighter_gobj->obj != nullptr) {
+                DObj* root_dobj = DObjGetStruct(fighter_gobj);
+                trace.root_anim_wait = root_dobj->anim_wait;
+                trace.root_anim_speed = root_dobj->anim_speed;
+                trace.root_anim_frame = root_dobj->anim_frame;
+            }
         }
     }
 

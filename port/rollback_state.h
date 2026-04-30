@@ -27,6 +27,10 @@ struct RollbackFighterTrace {
     int32_t lr;
     int32_t ga;
     float translate[3];
+    float gobj_anim_frame;
+    float root_anim_wait;
+    float root_anim_speed;
+    float root_anim_frame;
     float vel_air[3];
     float vel_ground[3];
     float vel_damage_ground;

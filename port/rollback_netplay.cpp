@@ -102,7 +102,7 @@ struct RollbackReplayHeader {
 };
 
 constexpr char kRollbackReplayMagic[8] = {'B', 'S', 'R', 'P', 'L', 'Y', '1', '\0'};
-constexpr std::uint32_t kRollbackReplayVersion = 5;
+constexpr std::uint32_t kRollbackReplayVersion = 6;
 constexpr std::uint32_t kRollbackReplayStageDreamLand = 6;
 constexpr std::uint32_t kRollbackDefaultP1Character = 9;
 constexpr std::uint32_t kRollbackDefaultP2Character = 6;
@@ -589,13 +589,17 @@ void rollback_log_trace_diff(const RollbackStateTrace& expected, const RollbackS
         const RollbackFighterTrace& actual_fighter = actual.fighters[fighter_index];
 
         if (std::memcmp(&expected_fighter, &actual_fighter, sizeof(expected_fighter)) != 0) {
-            rollback_log("SSB64 rollback replay: TRACE f%u expected status=%d motion=%d tics=%u dmg=%d hitlag=%u pos=(%.3f,%.3f,%.3f) vel=(%.3f,%.3f,%.3f) buttons h/t/r=%04x/%04x/%04x stick=%d,%d prev=%d,%d actual status=%d motion=%d tics=%u dmg=%d hitlag=%u pos=(%.3f,%.3f,%.3f) vel=(%.3f,%.3f,%.3f) buttons h/t/r=%04x/%04x/%04x stick=%d,%d prev=%d,%d\n",
+            rollback_log("SSB64 rollback replay: TRACE f%u expected status=%d motion=%d tics=%u dmg=%d hitlag=%u anim g/rw/rs/rf=%.3f/%.3f/%.3f/%.3f pos=(%.3f,%.3f,%.3f) vel=(%.3f,%.3f,%.3f) buttons h/t/r=%04x/%04x/%04x stick=%d,%d prev=%d,%d actual status=%d motion=%d tics=%u dmg=%d hitlag=%u anim g/rw/rs/rf=%.3f/%.3f/%.3f/%.3f pos=(%.3f,%.3f,%.3f) vel=(%.3f,%.3f,%.3f) buttons h/t/r=%04x/%04x/%04x stick=%d,%d prev=%d,%d\n",
                          fighter_index,
                          expected_fighter.status_id,
                          expected_fighter.motion_id,
                          expected_fighter.status_total_tics,
                          expected_fighter.percent_damage,
                          expected_fighter.hitlag_tics,
+                         expected_fighter.gobj_anim_frame,
+                         expected_fighter.root_anim_wait,
+                         expected_fighter.root_anim_speed,
+                         expected_fighter.root_anim_frame,
                          expected_fighter.translate[0],
                          expected_fighter.translate[1],
                          expected_fighter.translate[2],
@@ -614,6 +618,10 @@ void rollback_log_trace_diff(const RollbackStateTrace& expected, const RollbackS
                          actual_fighter.status_total_tics,
                          actual_fighter.percent_damage,
                          actual_fighter.hitlag_tics,
+                         actual_fighter.gobj_anim_frame,
+                         actual_fighter.root_anim_wait,
+                         actual_fighter.root_anim_speed,
+                         actual_fighter.root_anim_frame,
                          actual_fighter.translate[0],
                          actual_fighter.translate[1],
                          actual_fighter.translate[2],
@@ -662,6 +670,20 @@ bool rollback_start_resim_test(std::uint32_t target_frame)
         sRollbackNetplay.resim_test_completed = true;
         sRollbackNetplay.resim_test_failures++;
         return false;
+    }
+
+    if (sRollbackNetplay.playback_active && start_frame < sRollbackNetplay.playback_frames.size()) {
+        RollbackStateHashParts loaded_hash{};
+        RollbackStateTrace loaded_trace{};
+        if (rollback_hash_state_parts(start_frame, &loaded_hash) &&
+            rollback_trace_state(start_frame, &loaded_trace)) {
+            const RollbackReplayFrame& expected_start_frame = sRollbackNetplay.playback_frames[start_frame];
+            rollback_log("SSB64 rollback resim: loaded snapshot check frame=%u expected=0x%016llx actual=0x%016llx\n",
+                         start_frame,
+                         static_cast<unsigned long long>(expected_start_frame.hash.state),
+                         static_cast<unsigned long long>(loaded_hash.state));
+            rollback_log_trace_diff(expected_start_frame.trace, loaded_trace);
+        }
     }
 
     sRollbackNetplay.resim_test_active = true;
