@@ -1,5 +1,8 @@
 #include "MenuBar.h"
 
+#include "../native_dialog.h"
+#include "../rollback_netplay.h"
+
 #include <imgui.h>
 #include <ship/Context.h>
 #include <ship/config/ConsoleVariable.h>
@@ -46,6 +49,7 @@ void MenuBar::DrawElement() {
     }
 
     DrawFileMenu();
+    DrawRollbackMenu();
     DrawViewMenu();
     DrawHelpMenu();
 
@@ -99,6 +103,33 @@ void MenuBar::DrawFileMenu() {
         SDL_Event q{};
         q.type = SDL_QUIT;
         SDL_PushEvent(&q);
+    }
+
+    ImGui::EndMenu();
+}
+
+void MenuBar::DrawRollbackMenu() {
+    if (!ImGui::BeginMenu("Rollback")) {
+        return;
+    }
+
+    if (ImGui::MenuItem("Start rollback recording session")) {
+        if (!rollback_netplay_start_recording_session()) {
+            SDL_ShowSimpleMessageBox(
+                SDL_MESSAGEBOX_ERROR, "Rollback recording failed",
+                "Could not start the rollback recording session. Check rollback.log next to BattleShip.exe.",
+                nullptr);
+        }
+    }
+
+    if (ImGui::MenuItem("Load rollback recording session")) {
+        const std::string replayPath = OpenFileDialog("Load rollback replay", {"bsr"});
+        if (!replayPath.empty() && !rollback_netplay_load_recording_session(replayPath.c_str())) {
+            SDL_ShowSimpleMessageBox(
+                SDL_MESSAGEBOX_ERROR, "Rollback playback failed",
+                "Could not load the rollback recording. Check rollback.log next to BattleShip.exe.",
+                nullptr);
+        }
     }
 
     ImGui::EndMenu();

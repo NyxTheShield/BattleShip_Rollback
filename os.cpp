@@ -1,4 +1,5 @@
 #include "libultraship/libultraship.h"
+#include "rollback_netplay.h"
 #include <SDL2/SDL.h>
 #include <ratio>
 
@@ -42,9 +43,26 @@ int32_t osContStartReadData(OSMesgQueue* mesg) {
 }
 
 void osContGetReadData(OSContPad* pad) {
-    memset(pad, 0, sizeof(OSContPad) * __osMaxControllers);
+    struct GameContPad {
+        uint16_t button;
+        int8_t stick_x;
+        int8_t stick_y;
+        uint8_t err_no;
+    };
 
-    Ship::Context::GetInstance()->GetControlDeck()->WriteToPad(pad);
+    OSContPad lus_pads[MAXCONTROLLERS] = {};
+    GameContPad* game_pads = reinterpret_cast<GameContPad*>(pad);
+
+    Ship::Context::GetInstance()->GetControlDeck()->WriteToPad(lus_pads);
+
+    for (int i = 0; i < __osMaxControllers; i++) {
+        game_pads[i].button = static_cast<uint16_t>(lus_pads[i].button);
+        game_pads[i].stick_x = lus_pads[i].stick_x;
+        game_pads[i].stick_y = lus_pads[i].stick_y;
+        game_pads[i].err_no = lus_pads[i].err_no;
+    }
+
+    rollback_netplay_capture_pads(game_pads, __osMaxControllers, sizeof(GameContPad));
 }
 
 void osSetTime(OSTime time) {

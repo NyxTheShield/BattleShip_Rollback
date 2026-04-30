@@ -23,6 +23,8 @@
 #include "gui/MenuBar.h"
 #include "renderdoc_trigger.h"
 #include "port_log.h"
+#include "rollback_netplay.h"
+#include "rollback_state.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -392,11 +394,15 @@ int PortInit(int argc, char* argv[]) {
 		0
 	);
 
+	rollback_init();
+	rollback_netplay_init();
 	port_log("SSB64: Resource factories registered — init complete\n");
 	return 0;
 }
 
 void PortShutdown(void) {
+	rollback_netplay_shutdown();
+	rollback_shutdown();
 	// Drop audio bridge resource references before Ship::Context goes away.
 	// Otherwise their shared_ptrs survive into __cxa_finalize_ranges and
 	// Ship::IResource::~IResource() lands on a shut-down spdlog.

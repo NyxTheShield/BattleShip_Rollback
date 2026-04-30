@@ -23,6 +23,7 @@ class MenuBar : public Ship::GuiMenuBar {
 
   private:
     void DrawFileMenu();
+    void DrawRollbackMenu();
     void DrawViewMenu();
     void DrawHelpMenu();
 

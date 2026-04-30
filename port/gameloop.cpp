@@ -22,6 +22,7 @@
 #include "gameloop.h"
 #include "coroutine.h"
 #include "port.h"
+#include "rollback_netplay.h"
 #include "port_watchdog.h"
 
 #include <libultraship/libultraship.h>
@@ -352,6 +353,8 @@ static void port_screenshot_maybe_capture(int frame)
 
 void PortPushFrame(void)
 {
+	rollback_netplay_begin_frame(static_cast<unsigned int>(sFrameCount));
+
 	/* Pump SDL events so the window stays responsive and WindowIsRunning
 	 * detects the close button. HandleEvents also updates controller state. */
 	auto context = Ship::Context::GetInstance();
@@ -387,6 +390,7 @@ void PortPushFrame(void)
 	port_resume_service_threads();
 
 	sFrameCount++;
+	rollback_netplay_end_frame(static_cast<unsigned int>(sFrameCount));
 
 	/* Tell the hang watchdog a frame completed. */
 	port_watchdog_note_frame_end();
