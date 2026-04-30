@@ -35,6 +35,47 @@ if ($Jobs -le 0) {
     if ($Jobs -le 0) { $Jobs = 4 }
 }
 
+$PreferredCMakeExe = "C:\Program Files\CMake\bin\cmake.exe"
+$PreferredGitExe = "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\TeamFoundation\Team Explorer\Git\cmd\git.exe"
+
+function Resolve-BuildTool($preferredPath, $commandName, $displayName) {
+    if (Test-Path $preferredPath) {
+        return $preferredPath
+    }
+
+    $cmd = Get-Command $commandName -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
+    }
+
+    Write-Host "ERROR: $displayName not found." -ForegroundColor Red
+    Write-Host "  Expected: $preferredPath" -ForegroundColor Red
+    Write-Host "  Or add '$commandName' to PATH." -ForegroundColor Red
+    exit 1
+}
+
+$CMakeExe = Resolve-BuildTool $PreferredCMakeExe "cmake" "CMake"
+$GitExe = Resolve-BuildTool $PreferredGitExe "git" "Git"
+$env:PATH = "$(Split-Path $GitExe -Parent);$(Split-Path $CMakeExe -Parent);$env:PATH"
+$env:VCPKG_FORCE_SYSTEM_BINARIES = "1"
+$env:GIT_CONFIG_COUNT = "1"
+$env:GIT_CONFIG_KEY_0 = "safe.directory"
+$env:GIT_CONFIG_VALUE_0 = "*"
+
+function Invoke-CMake {
+    param(
+        [Parameter(Mandatory, Position = 0)] [string[]]$Arguments
+    )
+    & $CMakeExe @Arguments
+}
+
+function Invoke-Git {
+    param(
+        [Parameter(Mandatory, Position = 0)] [string[]]$Arguments
+    )
+    & $GitExe @Arguments
+}
+
 $BuildDir = Join-Path $Root "build"
 $ROM = $null
 foreach ($ext in @("z64", "n64", "v64")) {
@@ -157,6 +198,8 @@ if ($Diagnose) {
         Write-Host ("  {0,-9} : {1}" -f $tool, $src)
         Write-Host ("            {0}" -f $ver)
     }
+    Write-Host ("  {0,-9} : {1}" -f "cmake.ps", $CMakeExe)
+    Write-Host ("  {0,-9} : {1}" -f "git.ps", $GitExe)
 
     Write-Step "Repository"
     Write-Host "  Path:       $Root"
@@ -236,17 +279,23 @@ if (-not (Test-Path $ROM)) {
 
 # ── Submodules ──
 if (-not $ExtractOnly) {
-    Write-Step "Initializing submodules"
-    git -C $Root submodule update --init --recursive
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Submodule init failed (exit code $LASTEXITCODE)" -ForegroundColor Red
-        Write-Host "Common Windows causes:" -ForegroundColor Red
-        Write-Host "  - 'Filename too long' on a deeply-nested checkout: move to C:\src\ssb64\." -ForegroundColor Red
-        Write-Host "  - 'Permission denied (publickey)' on SSH submodules: SSH agent not running." -ForegroundColor Red
-        Write-Host "    Switch to HTTPS via 'git config --global url.https://github.com/.insteadOf git@github.com:'" -ForegroundColor Red
-        Write-Host "  - HTTPS auth prompts: run 'git config --global credential.helper manager-core'." -ForegroundColor Red
-        Write-Host "Run '.\build.ps1 -Diagnose' for an environment dump." -ForegroundColor Red
-        exit 1
+    $submodulesReady = (Test-Path (Join-Path $Root "libultraship\CMakeLists.txt")) -and
+                       (Test-Path (Join-Path $Root "torch\CMakeLists.txt"))
+    if ($submodulesReady) {
+        Write-Step "Submodules already initialized"
+    } else {
+        Write-Step "Initializing submodules"
+        Invoke-Git @("-C", $Root, "submodule", "update", "--init", "--recursive")
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Submodule init failed (exit code $LASTEXITCODE)" -ForegroundColor Red
+            Write-Host "Common Windows causes:" -ForegroundColor Red
+            Write-Host "  - 'Filename too long' on a deeply-nested checkout: move to C:\src\ssb64\." -ForegroundColor Red
+            Write-Host "  - 'Permission denied (publickey)' on SSH submodules: SSH agent not running." -ForegroundColor Red
+            Write-Host "    Switch to HTTPS via 'git config --global url.https://github.com/.insteadOf git@github.com:'" -ForegroundColor Red
+            Write-Host "  - HTTPS auth prompts: run 'git config --global credential.helper manager-core'." -ForegroundColor Red
+            Write-Host "Run '.\build.ps1 -Diagnose' for an environment dump." -ForegroundColor Red
+            exit 1
+        }
     }
 }
 
@@ -312,7 +361,12 @@ if (-not $ExtractOnly) {
 # ── CMake configure ──
 if (-not $ExtractOnly) {
     Write-Step "Configuring CMake ($Config)"
-    cmake -S $Root -B $BuildDir
+    $cacheFile = Join-Path $BuildDir "CMakeCache.txt"
+    $configureArgs = @("-S", $Root, "-B", $BuildDir, "-G", "Visual Studio 17 2022")
+    if (-not (Test-Path $cacheFile)) {
+        $configureArgs += @("-A", "x64")
+    }
+    Invoke-CMake $configureArgs
     if ($LASTEXITCODE -ne 0) {
         Write-Host "CMake configure failed (exit code $LASTEXITCODE)" -ForegroundColor Red
         Write-Host "Common Windows causes:" -ForegroundColor Red
@@ -356,7 +410,7 @@ if (-not $ExtractOnly) {
 # ── Build game ──
 if (-not $ExtractOnly) {
     Write-Step "Building ssb64 ($Config, j=$Jobs)"
-    cmake --build $BuildDir --target ssb64 --config $Config --parallel $Jobs
+    Invoke-CMake @("--build", $BuildDir, "--target", "ssb64", "--config", $Config, "--parallel", $Jobs.ToString())
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Game build failed (exit code $LASTEXITCODE)" -ForegroundColor Red
         Write-Host "Common Windows causes:" -ForegroundColor Red
@@ -373,7 +427,7 @@ if (-not $ExtractOnly) {
 if (-not $SkipExtract) {
     # Build Torch via ExternalProject
     Write-Step "Building Torch ($Config, j=$Jobs)"
-    cmake --build $BuildDir --target TorchExternal --config $Config --parallel $Jobs
+    Invoke-CMake @("--build", $BuildDir, "--target", "TorchExternal", "--config", $Config, "--parallel", $Jobs.ToString())
     if ($LASTEXITCODE -ne 0) { Write-Host "Torch build failed" -ForegroundColor Red; exit 1 }
 
     # Try several known torch.exe locations (mirrors build.sh fallback list)
