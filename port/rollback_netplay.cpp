@@ -76,6 +76,10 @@ struct RollbackNetplayState {
     std::uint32_t resim_test_target;
     std::uint32_t resim_test_passes;
     std::uint32_t resim_test_failures;
+    bool stress_test_enabled;
+    std::uint32_t stress_test_next_target;
+    std::uint32_t stress_test_interval;
+    std::uint32_t stress_test_window;
     bool crash_log_window_enabled;
     std::uint32_t crash_log_start;
     std::uint32_t crash_log_end;
@@ -113,6 +117,8 @@ constexpr std::uint32_t kRollbackReplayVersion = 6;
 constexpr std::uint32_t kRollbackReplayStageDreamLand = 6;
 constexpr std::uint32_t kRollbackDefaultP1Character = 9;
 constexpr std::uint32_t kRollbackDefaultP2Character = 6;
+constexpr std::uint32_t kRollbackStressTestIntervalFrames = 60;
+constexpr std::uint32_t kRollbackStressTestWindowFrames = 40;
 constexpr std::uint32_t kRollbackDefaultStocks = 2;
 constexpr std::uint32_t kRollbackMinCharacter = 1;
 constexpr std::uint32_t kRollbackMaxCharacter = 12;
@@ -508,6 +514,10 @@ void rollback_reset_session_modes()
     sRollbackNetplay.resim_test_completed = false;
     sRollbackNetplay.resim_test_passes = 0;
     sRollbackNetplay.resim_test_failures = 0;
+    sRollbackNetplay.stress_test_enabled = false;
+    sRollbackNetplay.stress_test_next_target = kRollbackStressTestIntervalFrames;
+    sRollbackNetplay.stress_test_interval = kRollbackStressTestIntervalFrames;
+    sRollbackNetplay.stress_test_window = kRollbackStressTestWindowFrames;
     sRollbackNetplay.playback_frames.clear();
     sRollbackNetplay.active_replay_path.clear();
     sRollbackNetplay.last_recorded_frame = UINT32_MAX;
@@ -914,6 +924,10 @@ void rollback_netplay_init()
     sRollbackNetplay.resim_test_target = 0;
     sRollbackNetplay.resim_test_passes = 0;
     sRollbackNetplay.resim_test_failures = 0;
+    sRollbackNetplay.stress_test_enabled = false;
+    sRollbackNetplay.stress_test_next_target = kRollbackStressTestIntervalFrames;
+    sRollbackNetplay.stress_test_interval = kRollbackStressTestIntervalFrames;
+    sRollbackNetplay.stress_test_window = kRollbackStressTestWindowFrames;
     sRollbackNetplay.crash_log_window_enabled = false;
     sRollbackNetplay.crash_log_start = 0;
     sRollbackNetplay.crash_log_end = 0;
@@ -1191,6 +1205,27 @@ bool rollback_netplay_load_recording_session(const char* replay_path)
     return true;
 }
 
+bool rollback_netplay_load_stress_test_session(const char* replay_path)
+{
+    if (!rollback_netplay_load_recording_session(replay_path)) {
+        return false;
+    }
+
+    sRollbackNetplay.stress_test_enabled = true;
+    sRollbackNetplay.stress_test_next_target = kRollbackStressTestIntervalFrames;
+    sRollbackNetplay.stress_test_interval = kRollbackStressTestIntervalFrames;
+    sRollbackNetplay.stress_test_window = kRollbackStressTestWindowFrames;
+    sRollbackNetplay.resim_test_enabled = false;
+    sRollbackNetplay.resim_test_completed = false;
+    sRollbackNetplay.resim_test_window = kRollbackStressTestWindowFrames;
+
+    rollback_log("SSB64 rollback stress: playback stress test active; interval=%u window=%u input=%s\n",
+                 sRollbackNetplay.stress_test_interval,
+                 sRollbackNetplay.stress_test_window,
+                 replay_path);
+    return true;
+}
+
 void rollback_netplay_end_frame(std::uint32_t host_frame)
 {
     if (!sRollbackNetplay.battle_active) {
@@ -1316,6 +1351,21 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                 }
             }
 
+            if (sRollbackNetplay.stress_test_enabled &&
+                !sRollbackNetplay.resim_test_active &&
+                sRollbackNetplay.battle_frame == sRollbackNetplay.stress_test_next_target &&
+                sRollbackNetplay.stress_test_next_target < sRollbackNetplay.playback_frames.size()) {
+                const std::uint32_t stress_target = sRollbackNetplay.stress_test_next_target;
+                sRollbackNetplay.stress_test_next_target += sRollbackNetplay.stress_test_interval;
+                sRollbackNetplay.resim_test_window = sRollbackNetplay.stress_test_window;
+
+                rollback_log("SSB64 rollback stress: rewind target=%u window=%u next=%u\n",
+                             stress_target,
+                             sRollbackNetplay.stress_test_window,
+                             sRollbackNetplay.stress_test_next_target);
+                rollback_start_resim_test(stress_target);
+            }
+
             if (sRollbackNetplay.resim_test_enabled &&
                 !sRollbackNetplay.resim_test_completed &&
                 !sRollbackNetplay.resim_test_active &&
@@ -1396,7 +1446,9 @@ extern "C" int rollback_effect_gobjs_disabled(void)
 
 extern "C" int rollback_particles_disabled(void)
 {
-    return (sRollbackNetplay.disable_vfx || sRollbackNetplay.disable_particles) ? 1 : 0;
+    return (sRollbackNetplay.disable_vfx ||
+            sRollbackNetplay.disable_particles ||
+            (sRollbackNetplay.enabled && sRollbackNetplay.battle_active)) ? 1 : 0;
 }
 
 extern "C" int rollback_effect_render_disabled(void)

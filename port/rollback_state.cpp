@@ -120,12 +120,7 @@ extern u16 gLBParticleTransformsUsedNum;
 extern u16 D_ovl0_800D644E;
 extern u16 D_ovl0_800D6450;
 extern u16 D_ovl0_800D6452;
-extern LBParticle *gPortRollbackLBParticleStructsAllocBuf[256];
-extern u32 gPortRollbackLBParticleStructsAllocCount;
-extern LBGenerator *gPortRollbackLBParticleGeneratorsAllocBuf[64];
-extern u32 gPortRollbackLBParticleGeneratorsAllocCount;
-extern LBTransform *gPortRollbackLBParticleTransformsAllocBuf[256];
-extern u32 gPortRollbackLBParticleTransformsAllocCount;
+extern void lbParticleResetAllForRollback(void);
 
 extern void port_log(const char *fmt, ...);
 extern void rollback_crash_log_external(const char* fmt, ...);
@@ -164,9 +159,6 @@ constexpr std::size_t kRollbackRawITStructBytes = 512 * 1024;
 constexpr std::size_t kRollbackRawWPStructBytes = 512 * 1024;
 constexpr std::size_t kRollbackRawEFStructBytes = 128 * 1024;
 constexpr std::size_t kRollbackRawFigatreeBytes = 512 * 1024;
-constexpr std::size_t kRollbackMaxLBParticleStructs = 256;
-constexpr std::size_t kRollbackMaxLBParticleGenerators = 64;
-constexpr std::size_t kRollbackMaxLBParticleTransforms = 256;
 constexpr std::uint64_t kRollbackHashOffset = 14695981039346656037ull;
 constexpr std::uint64_t kRollbackHashPrime = 1099511628211ull;
 
@@ -342,9 +334,6 @@ struct RollbackSnapshot {
     RollbackRawBlock<kRollbackRawWPStructBytes> raw_wp_structs;
     RollbackRawBlock<kRollbackRawEFStructBytes> raw_ef_structs;
     RollbackRawBlock<kRollbackRawFigatreeBytes> raw_figatrees[kRollbackMaxFighters];
-    RollbackRawBlock<sizeof(LBParticle)> raw_lb_particles[kRollbackMaxLBParticleStructs];
-    RollbackRawBlock<sizeof(LBGenerator)> raw_lb_generators[kRollbackMaxLBParticleGenerators];
-    RollbackRawBlock<sizeof(LBTransform)> raw_lb_transforms[kRollbackMaxLBParticleTransforms];
 };
 
 namespace {
@@ -2051,26 +2040,6 @@ bool rollback_capture_raw_pools(RollbackSnapshot* snapshot)
             return false;
         }
     }
-    if (gPortRollbackLBParticleStructsAllocCount > kRollbackMaxLBParticleStructs ||
-        gPortRollbackLBParticleGeneratorsAllocCount > kRollbackMaxLBParticleGenerators ||
-        gPortRollbackLBParticleTransformsAllocCount > kRollbackMaxLBParticleTransforms) {
-        return false;
-    }
-    for (std::uint32_t particle_index = 0; particle_index < gPortRollbackLBParticleStructsAllocCount && particle_index < kRollbackMaxLBParticleStructs; particle_index++) {
-        if (!rollback_capture_raw_block(&snapshot->raw_lb_particles[particle_index], gPortRollbackLBParticleStructsAllocBuf[particle_index], sizeof(LBParticle))) {
-            return false;
-        }
-    }
-    for (std::uint32_t generator_index = 0; generator_index < gPortRollbackLBParticleGeneratorsAllocCount && generator_index < kRollbackMaxLBParticleGenerators; generator_index++) {
-        if (!rollback_capture_raw_block(&snapshot->raw_lb_generators[generator_index], gPortRollbackLBParticleGeneratorsAllocBuf[generator_index], sizeof(LBGenerator))) {
-            return false;
-        }
-    }
-    for (std::uint32_t transform_index = 0; transform_index < gPortRollbackLBParticleTransformsAllocCount && transform_index < kRollbackMaxLBParticleTransforms; transform_index++) {
-        if (!rollback_capture_raw_block(&snapshot->raw_lb_transforms[transform_index], gPortRollbackLBParticleTransformsAllocBuf[transform_index], sizeof(LBTransform))) {
-            return false;
-        }
-    }
     return true;
 }
 
@@ -2100,21 +2069,6 @@ bool rollback_restore_raw_pools(const RollbackSnapshot* snapshot)
 
     for (std::uint32_t fighter_index = 0; fighter_index < kRollbackMaxFighters; fighter_index++) {
         if (!rollback_restore_raw_block(&snapshot->raw_figatrees[fighter_index])) {
-            return false;
-        }
-    }
-    for (std::uint32_t particle_index = 0; particle_index < kRollbackMaxLBParticleStructs; particle_index++) {
-        if (!rollback_restore_raw_block(&snapshot->raw_lb_particles[particle_index])) {
-            return false;
-        }
-    }
-    for (std::uint32_t generator_index = 0; generator_index < kRollbackMaxLBParticleGenerators; generator_index++) {
-        if (!rollback_restore_raw_block(&snapshot->raw_lb_generators[generator_index])) {
-            return false;
-        }
-    }
-    for (std::uint32_t transform_index = 0; transform_index < kRollbackMaxLBParticleTransforms; transform_index++) {
-        if (!rollback_restore_raw_block(&snapshot->raw_lb_transforms[transform_index])) {
             return false;
         }
     }
@@ -2223,6 +2177,7 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
         return false;
     }
     rollback_restore_allocator_state(&snapshot->allocators);
+    lbParticleResetAllForRollback();
 
     if (!rollback_matches_object_list(nGCCommonLinkIDFighter, snapshot->fighter_gobjs, snapshot->fighter_count)) {
         rollback_log_object_list_mismatch("fighter pre-restore", nGCCommonLinkIDFighter, snapshot->fighter_gobjs, snapshot->fighter_count);

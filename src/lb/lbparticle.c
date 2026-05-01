@@ -680,6 +680,72 @@ void lbParticleEjectStructAll(void)
 	}
 }
 
+#ifdef PORT
+void lbParticleResetAllForRollback(void)
+{
+	s32 i;
+
+	sLBParticleStructsAllocFree = NULL;
+
+	for (i = 0; i < ARRAY_COUNT(sLBParticleStructsAllocLinks); i++)
+	{
+		sLBParticleStructsAllocLinks[i] = NULL;
+	}
+	for (i = 0; i < (s32)gPortRollbackLBParticleStructsAllocCount; i++)
+	{
+		LBParticle *pc = gPortRollbackLBParticleStructsAllocBuf[i];
+
+		if (pc != NULL)
+		{
+			memset(pc, 0, sizeof(*pc));
+			pc->next = sLBParticleStructsAllocFree;
+			sLBParticleStructsAllocFree = pc;
+		}
+	}
+
+	sLBParticleGeneratorsAllocFree = NULL;
+	sLBParticleGeneratorsQueued = NULL;
+	sLBParticleGeneratorsLastProcessed = NULL;
+
+	for (i = 0; i < (s32)gPortRollbackLBParticleGeneratorsAllocCount; i++)
+	{
+		LBGenerator *gn = gPortRollbackLBParticleGeneratorsAllocBuf[i];
+
+		if (gn != NULL)
+		{
+			memset(gn, 0, sizeof(*gn));
+			gn->next = sLBParticleGeneratorsAllocFree;
+			sLBParticleGeneratorsAllocFree = gn;
+		}
+	}
+
+	sLBParticleTransformsAllocFree = NULL;
+
+	for (i = 0; i < (s32)gPortRollbackLBParticleTransformsAllocCount; i++)
+	{
+		LBTransform *xf = gPortRollbackLBParticleTransformsAllocBuf[i];
+
+		if (xf != NULL)
+		{
+			memset(xf, 0, sizeof(*xf));
+			xf->next = sLBParticleTransformsAllocFree;
+			sLBParticleTransformsAllocFree = xf;
+		}
+	}
+
+	for (i = 0; i < ARRAY_COUNT(sLBParticleAttachDObjs); i++)
+	{
+		sLBParticleAttachDObjs[i] = NULL;
+	}
+
+	gLBParticleStructsUsedNum = 0;
+	gLBParticleGeneratorsUsedNum = 0;
+	gLBParticleTransformsUsedNum = 0;
+	dLBParticleCurrentGeneratorID = 0;
+	dLBParticleCurrentTransformID = 0;
+}
+#endif
+
 // 0x800CEBC0 - WARNING: Big Endian only!
 u8* lbParticleReadFloatBigEnd(u8 *csr, f32 *f)
 {

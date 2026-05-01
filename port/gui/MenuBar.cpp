@@ -132,6 +132,16 @@ void MenuBar::DrawRollbackMenu() {
         }
     }
 
+    if (ImGui::MenuItem("Stress test rollback replay")) {
+        const std::string replayPath = OpenFileDialog("Stress test rollback replay", {"bsr"});
+        if (!replayPath.empty() && !rollback_netplay_load_stress_test_session(replayPath.c_str())) {
+            SDL_ShowSimpleMessageBox(
+                SDL_MESSAGEBOX_ERROR, "Rollback stress test failed",
+                "Could not load the rollback recording for stress test. Check rollback.log next to BattleShip.exe.",
+                nullptr);
+        }
+    }
+
     ImGui::EndMenu();
 }
 
