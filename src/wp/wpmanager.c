@@ -6,6 +6,8 @@
 #include <config.h>
 extern void portFixupStructU16(void *base, unsigned int byte_offset, unsigned int num_words);
 extern void port_log(const char *fmt, ...);
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
 #endif
 
 // // // // // // // // // // // //
@@ -114,6 +116,15 @@ GObj* wpManagerMakeWeapon(GObj *parent_gobj, WPDesc *wp_desc, Vec3f *spawn_pos, 
     {
         return NULL;
     }
+#ifdef PORT
+    port_log("SSB64 rollback: wpManagerMakeWeapon enter parent=%p desc=%p kind=%u flags=0x%x pos=(%f,%f,%f) wp=%p\n",
+        parent_gobj, wp_desc, wp_desc->kind, flags, spawn_pos->x, spawn_pos->y, spawn_pos->z, wp);
+    if (rollback_crash_log_is_active())
+    {
+        rollback_crash_log_external("SSB64 rollback: wpManagerMakeWeapon enter parent=%p desc=%p kind=%u flags=0x%x pos=(%f,%f,%f) wp=%p\n",
+            parent_gobj, wp_desc, wp_desc->kind, flags, spawn_pos->x, spawn_pos->y, spawn_pos->z, wp);
+    }
+#endif
     weapon_gobj = gcMakeGObjSPAfter(nGCCommonKindWeapon, NULL, nGCCommonLinkIDWeapon, GOBJ_PRIORITY_DEFAULT);
 
     if (weapon_gobj == NULL)
@@ -345,6 +356,15 @@ GObj* wpManagerMakeWeapon(GObj *parent_gobj, WPDesc *wp_desc, Vec3f *spawn_pos, 
 
     if (flags & WEAPON_FLAG_COLLPROJECT)
     {
+#ifdef PORT
+        port_log("SSB64 rollback: wpManagerMakeWeapon before initial collision weapon=%p parent=%p kind=%u flags=0x%x\n",
+            weapon_gobj, parent_gobj, wp_desc->kind, flags);
+        if (rollback_crash_log_is_active())
+        {
+            rollback_crash_log_external("SSB64 rollback: wpManagerMakeWeapon before initial collision weapon=%p parent=%p kind=%u flags=0x%x\n",
+                weapon_gobj, parent_gobj, wp_desc->kind, flags);
+        }
+#endif
         switch (flags & WEAPON_MASK_PARENT)
         {
         default:
@@ -363,10 +383,28 @@ GObj* wpManagerMakeWeapon(GObj *parent_gobj, WPDesc *wp_desc, Vec3f *spawn_pos, 
             mpCommonRunWeaponCollisionDefault(weapon_gobj, itGetStruct(parent_gobj)->coll_data.p_translate, &itGetStruct(parent_gobj)->coll_data);
             break;
         }
+#ifdef PORT
+        port_log("SSB64 rollback: wpManagerMakeWeapon after initial collision weapon=%p kind=%u\n",
+            weapon_gobj, wp_desc->kind);
+        if (rollback_crash_log_is_active())
+        {
+            rollback_crash_log_external("SSB64 rollback: wpManagerMakeWeapon after initial collision weapon=%p kind=%u\n",
+                weapon_gobj, wp_desc->kind);
+        }
+#endif
     }
     wp->ga = nMPKineticsAir;
 
     wpProcessUpdateHitPositions(weapon_gobj);
 
+#ifdef PORT
+    port_log("SSB64 rollback: wpManagerMakeWeapon exit weapon=%p wp=%p kind=%u obj=%p proc_head=%p\n",
+        weapon_gobj, wp, wp_desc->kind, weapon_gobj->obj, weapon_gobj->gobjproc_head);
+    if (rollback_crash_log_is_active())
+    {
+        rollback_crash_log_external("SSB64 rollback: wpManagerMakeWeapon exit weapon=%p wp=%p kind=%u obj=%p proc_head=%p\n",
+            weapon_gobj, wp, wp_desc->kind, weapon_gobj->obj, weapon_gobj->gobjproc_head);
+    }
+#endif
     return weapon_gobj;
 }

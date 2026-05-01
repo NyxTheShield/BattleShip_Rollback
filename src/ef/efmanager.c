@@ -2458,6 +2458,29 @@ void efManagerVelAddDestroyAnimEnd(GObj *effect_gobj)
 
     gcPlayAnimAll(effect_gobj);
 
+    if ((dobj == NULL) || (dobj->mobj == NULL))
+    {
+#ifdef PORT
+        port_log("SSB64 rollback: efManagerVelAddDestroyAnimEnd missing mobj effect=%p ep=%p dobj=%p obj_kind=%u proc_head=%p\n",
+            effect_gobj,
+            ep,
+            dobj,
+            (effect_gobj != NULL) ? effect_gobj->obj_kind : 0,
+            (effect_gobj != NULL) ? effect_gobj->gobjproc_head : NULL);
+        rollback_crash_log_external("SSB64 rollback: efManagerVelAddDestroyAnimEnd missing mobj effect=%p ep=%p dobj=%p obj_kind=%u proc_head=%p\n",
+            effect_gobj,
+            ep,
+            dobj,
+            (effect_gobj != NULL) ? effect_gobj->obj_kind : 0,
+            (effect_gobj != NULL) ? effect_gobj->gobjproc_head : NULL);
+#endif
+        if (ep != NULL)
+        {
+            efManagerSetPrevStructAlloc(ep);
+        }
+        gcEjectGObj(effect_gobj);
+        return;
+    }
     if (dobj->mobj->anim_frame <= 0.0F)
     {
         efManagerSetPrevStructAlloc(ep);

@@ -810,6 +810,12 @@ extern "C" int rollback_crash_log_is_active(void)
     if (!sRollbackNetplay.crash_log_window_enabled || !sRollbackNetplay.battle_active) {
         return 0;
     }
+    if (sRollbackNetplay.resim_test_active) {
+        const std::uint32_t resim_log_end = sRollbackNetplay.resim_test_target + 10;
+
+        return (sRollbackNetplay.battle_frame >= sRollbackNetplay.resim_test_start &&
+                sRollbackNetplay.battle_frame <= resim_log_end) ? 1 : 0;
+    }
     return (sRollbackNetplay.battle_frame >= sRollbackNetplay.crash_log_start &&
             sRollbackNetplay.battle_frame <= sRollbackNetplay.crash_log_end) ? 1 : 0;
 }

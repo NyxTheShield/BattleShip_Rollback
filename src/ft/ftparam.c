@@ -385,9 +385,13 @@ void ftParamUpdateAnimKeys(GObj *fighter_gobj)
     DObj **p_joint = &fp->joints[nFTPartsJointTopN];
     DObj *joint;
     MObj *mobj;
+    MObj *next_mobj;
     FTParts *parts;
     f32 anim_wait_bak;
     s32 i;
+#ifdef PORT
+    s32 mobj_watchdog;
+#endif
 
     if (fp->motion_id != -2)
     {
@@ -410,13 +414,26 @@ void ftParamUpdateAnimKeys(GObj *fighter_gobj)
                     lbCommonPlayTranslateScaledDObjAnim(joint, translate_scales);
 
                     mobj = joint->mobj;
+#ifdef PORT
+                    mobj_watchdog = 0;
+#endif
 
                     while (mobj != NULL)
                     {
+                        next_mobj = mobj->next;
                         gcParseMObjMatAnimJoint(mobj);
                         gcPlayMObjMatAnim(mobj);
 
-                        mobj = mobj->next;
+#ifdef PORT
+                        if ((next_mobj == mobj) || (++mobj_watchdog >= 64))
+                        {
+                            rollback_crash_log_external("SSB64 rollback: ftParamUpdateAnimKeys clipped mobj chain gobj=%p joint=%p mobj=%p next=%p status=0x%x motion=%d\n",
+                                fighter_gobj, joint, mobj, next_mobj, fp->status_id, fp->motion_id);
+                            mobj->next = NULL;
+                            break;
+                        }
+#endif
+                        mobj = next_mobj;
                     }
                 }
             }
@@ -437,12 +454,25 @@ void ftParamUpdateAnimKeys(GObj *fighter_gobj)
 
                 mobj = joint->mobj;
 
+#ifdef PORT
+                mobj_watchdog = 0;
+#endif
                 while (mobj != NULL)
                 {
+                    next_mobj = mobj->next;
                     gcParseMObjMatAnimJoint(mobj);
                     gcPlayMObjMatAnim(mobj);
 
-                    mobj = mobj->next;
+#ifdef PORT
+                    if ((next_mobj == mobj) || (++mobj_watchdog >= 64))
+                    {
+                        rollback_crash_log_external("SSB64 rollback: ftParamUpdateAnimKeys clipped mobj chain gobj=%p joint=%p mobj=%p next=%p status=0x%x motion=%d joint_index=%d\n",
+                            fighter_gobj, joint, mobj, next_mobj, fp->status_id, fp->motion_id, i);
+                        mobj->next = NULL;
+                        break;
+                    }
+#endif
+                    mobj = next_mobj;
                 }
             }
         }

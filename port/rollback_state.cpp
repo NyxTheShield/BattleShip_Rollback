@@ -15,6 +15,7 @@ extern "C" {
 #include <ft/ftdef.h>
 #include <ft/ftmanager.h>
 #include <gm/gmcamera.h>
+#include <gr/ground.h>
 #include <it/item.h>
 #include <it/itdef.h>
 #include <it/itmain.h>
@@ -101,6 +102,8 @@ extern u32 gPortRollbackLBParticleGeneratorsAllocCount;
 extern LBTransform *gPortRollbackLBParticleTransformsAllocBuf[256];
 extern u32 gPortRollbackLBParticleTransformsAllocCount;
 
+extern void port_log(const char *fmt, ...);
+extern void rollback_crash_log_external(const char* fmt, ...);
 extern GObj* gGMCameraGObj;
 extern f32 gGMCameraPauseCameraEyeY;
 extern f32 gGMCameraPauseCameraEyeX;
@@ -252,6 +255,7 @@ struct RollbackSnapshot {
     f32 gm_camera_pause_eye_x;
     Mtx44f gm_camera_matrix;
     GMCamera gm_camera_struct;
+    GRStruct ground_common_struct;
 
     std::uint32_t fighter_count;
     GObj* fighter_gobjs[kRollbackMaxFighters];
@@ -639,6 +643,206 @@ bool rollback_restore_gobj_processes_all(
         }
     }
     return true;
+}
+
+bool rollback_is_process_queued(GObjProcess* process)
+{
+    if (process == nullptr) {
+        return false;
+    }
+
+    for (std::size_t priority = 0; priority < (sizeof(sGCProcessQueue) / sizeof(sGCProcessQueue[0])); priority++) {
+        std::size_t visited = 0;
+
+        for (GObjProcess* queued_process = sGCProcessQueue[priority];
+             queued_process != nullptr && visited < 4096;
+             queued_process = queued_process->priority_next, visited++) {
+            if (queued_process == process) {
+                return true;
+            }
+            if (queued_process->priority_next == queued_process) {
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+bool rollback_is_gobj_in_free_list(GObj* gobj)
+{
+    if (gobj == nullptr) {
+        return false;
+    }
+
+    std::size_t visited = 0;
+    for (GObj* free_gobj = sGCCommonHead;
+         free_gobj != nullptr && visited < 4096;
+         free_gobj = free_gobj->link_next, visited++) {
+        if (free_gobj == gobj) {
+            return true;
+        }
+        if (free_gobj->link_next == free_gobj) {
+            break;
+        }
+    }
+    return false;
+}
+
+void rollback_sanitize_active_gobj_lists()
+{
+    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
+        GObj* previous_gobj = nullptr;
+        GObj* current_gobj = gGCCommonLinks[link_id];
+        std::size_t visited = 0;
+
+        while (current_gobj != nullptr && visited < 4096) {
+            if (current_gobj->link_next == current_gobj || rollback_is_gobj_in_free_list(current_gobj)) {
+                if (previous_gobj != nullptr) {
+                    previous_gobj->link_next = nullptr;
+                    sGCCommonLinks[link_id] = previous_gobj;
+                } else {
+                    gGCCommonLinks[link_id] = nullptr;
+                    sGCCommonLinks[link_id] = nullptr;
+                }
+                current_gobj->link_next = nullptr;
+                current_gobj->link_prev = nullptr;
+                break;
+            }
+            previous_gobj = current_gobj;
+            current_gobj = current_gobj->link_next;
+            visited++;
+        }
+    }
+
+    for (std::size_t dl_link_id = 0; dl_link_id < GC_COMMON_MAX_DLLINKS; dl_link_id++) {
+        GObj* previous_gobj = nullptr;
+        GObj* current_gobj = gGCCommonDLLinks[dl_link_id];
+        std::size_t visited = 0;
+
+        while (current_gobj != nullptr && visited < 4096) {
+            if (current_gobj->dl_link_next == current_gobj || rollback_is_gobj_in_free_list(current_gobj)) {
+                if (previous_gobj != nullptr) {
+                    previous_gobj->dl_link_next = nullptr;
+                    sGCCommonDLLinks[dl_link_id] = previous_gobj;
+                } else {
+                    gGCCommonDLLinks[dl_link_id] = nullptr;
+                    sGCCommonDLLinks[dl_link_id] = nullptr;
+                }
+                current_gobj->dl_link_next = nullptr;
+                current_gobj->dl_link_prev = nullptr;
+                break;
+            }
+            previous_gobj = current_gobj;
+            current_gobj = current_gobj->dl_link_next;
+            visited++;
+        }
+    }
+}
+
+void rollback_rebuild_process_priority_queues()
+{
+    GObjProcess* priority_tails[sizeof(sGCProcessQueue) / sizeof(sGCProcessQueue[0])] = {};
+
+    memset(sGCProcessQueue, 0, sizeof(sGCProcessQueue));
+
+    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
+        std::size_t gobj_visited = 0;
+
+        for (GObj* gobj = gGCCommonLinks[link_id];
+             gobj != nullptr && gobj_visited < 4096;
+             gobj = gobj->link_next, gobj_visited++) {
+            if (rollback_is_gobj_in_free_list(gobj)) {
+                break;
+            }
+            GObjProcess* previous_process = nullptr;
+            std::size_t process_visited = 0;
+
+            for (GObjProcess* process = gobj->gobjproc_head;
+                 process != nullptr && process_visited < 256;
+                 process = process->link_next, process_visited++) {
+                GObjProcess* next_process = (process->link_next == process) ? nullptr : process->link_next;
+                const std::uint32_t priority = process->priority;
+
+                process->parent_gobj = gobj;
+                process->link_prev = previous_process;
+                process->priority_next = nullptr;
+                process->priority_prev = nullptr;
+
+                if (priority < (sizeof(sGCProcessQueue) / sizeof(sGCProcessQueue[0]))) {
+                    process->priority_prev = priority_tails[priority];
+                    if (priority_tails[priority] != nullptr) {
+                        priority_tails[priority]->priority_next = process;
+                    } else {
+                        sGCProcessQueue[priority] = process;
+                    }
+                    priority_tails[priority] = process;
+                }
+
+                previous_process = process;
+                if (next_process == nullptr) {
+                    process->link_next = nullptr;
+                    break;
+                }
+            }
+            gobj->gobjproc_tail = previous_process;
+            if (gobj->link_next == gobj) {
+                gobj->link_next = nullptr;
+                break;
+            }
+        }
+    }
+
+    std::size_t free_process_visited = 0;
+    for (GObjProcess* process = sGCProcessHead;
+         process != nullptr && free_process_visited < 4096;
+         process = process->link_next, free_process_visited++) {
+        process->parent_gobj = nullptr;
+        process->link_prev = nullptr;
+        process->priority_next = nullptr;
+        process->priority_prev = nullptr;
+        if (process->link_next == process) {
+            process->link_next = nullptr;
+            break;
+        }
+    }
+}
+
+void rollback_repair_camera_process()
+{
+    if (gGMCameraGObj == nullptr) {
+        return;
+    }
+
+    for (GObjProcess* process = gGMCameraGObj->gobjproc_head;
+         process != nullptr;
+         process = process->link_next) {
+        if (process->parent_gobj == gGMCameraGObj &&
+            process->kind == nGCProcessKindFunc &&
+            process->exec.func == gmCameraRunFuncCamera &&
+            rollback_is_process_queued(process)) {
+            return;
+        }
+        if (process->link_next == process) {
+            break;
+        }
+    }
+
+    port_log("SSB64 rollback: repairing missing battle camera process camera=%p head=%p tail=%p func=%p status=%d\n",
+             (void*)gGMCameraGObj,
+             (void*)gGMCameraGObj->gobjproc_head,
+             (void*)gGMCameraGObj->gobjproc_tail,
+             (void*)gGMCameraStruct.func_camera,
+             (int)gGMCameraStruct.status_curr);
+    rollback_crash_log_external("SSB64 rollback: repairing missing battle camera process camera=%p head=%p tail=%p func=%p status=%d\n",
+                                (void*)gGMCameraGObj,
+                                (void*)gGMCameraGObj->gobjproc_head,
+                                (void*)gGMCameraGObj->gobjproc_tail,
+                                (void*)gGMCameraStruct.func_camera,
+                                (int)gGMCameraStruct.status_curr);
+
+    gGMCameraGObj->gobjproc_head = nullptr;
+    gGMCameraGObj->gobjproc_tail = nullptr;
+    gcAddGObjProcess(gGMCameraGObj, gmCameraRunFuncCamera, nGCProcessKindFunc, 3);
 }
 
 void rollback_capture_dobj_extra_state(DObj* dobj, RollbackDObjExtraState* extra_state, bool include_fighter_parts)
@@ -1078,6 +1282,7 @@ bool rollback_save_state(std::uint32_t frame, RollbackSnapshot* snapshot)
     snapshot->gm_camera_pause_eye_x = gGMCameraPauseCameraEyeX;
     memcpy(snapshot->gm_camera_matrix, gGMCameraMatrix, sizeof(snapshot->gm_camera_matrix));
     snapshot->gm_camera_struct = gGMCameraStruct;
+    snapshot->ground_common_struct = gGRCommonStruct;
 
     snapshot->fighter_count = rollback_capture_objects(
         nGCCommonLinkIDFighter,
@@ -1126,6 +1331,8 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
         return false;
     }
     rollback_restore_allocator_state(&snapshot->allocators);
+    rollback_sanitize_active_gobj_lists();
+    rollback_rebuild_process_priority_queues();
     rollback_prune_extra_objects(nGCCommonLinkIDWeapon, snapshot->weapon_gobjs, snapshot->weapon_count, wpMainDestroyWeapon);
     rollback_prune_extra_objects(nGCCommonLinkIDItem, snapshot->item_gobjs, snapshot->item_count, itMainDestroyItem);
 
@@ -1156,34 +1363,43 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
     gGMCameraPauseCameraEyeX = snapshot->gm_camera_pause_eye_x;
     memcpy(gGMCameraMatrix, snapshot->gm_camera_matrix, sizeof(snapshot->gm_camera_matrix));
     gGMCameraStruct = snapshot->gm_camera_struct;
+    gGRCommonStruct = snapshot->ground_common_struct;
 
-    return rollback_restore_gobjs(snapshot->fighter_gobjs, snapshot->fighter_gobj_states, snapshot->fighter_count) &&
-           rollback_restore_gobjs(snapshot->item_gobjs, snapshot->item_gobj_states, snapshot->item_count) &&
-           rollback_restore_gobjs(snapshot->weapon_gobjs, snapshot->weapon_gobj_states, snapshot->weapon_count) &&
-           rollback_restore_gobj_processes_all(snapshot->fighter_process_states, snapshot->fighter_count) &&
-           rollback_restore_gobj_processes_all(snapshot->item_process_states, snapshot->item_count) &&
-           rollback_restore_gobj_processes_all(snapshot->weapon_process_states, snapshot->weapon_count) &&
-           rollback_restore_objects(
-               nGCCommonLinkIDFighter,
-               snapshot->fighter_gobjs,
-               snapshot->fighters,
-               snapshot->fighter_count,
-               [](GObj* fighter_gobj) { return ftGetStruct(fighter_gobj); }) &&
-           rollback_restore_objects(
-               nGCCommonLinkIDItem,
-               snapshot->item_gobjs,
-               snapshot->items,
-               snapshot->item_count,
-               [](GObj* item_gobj) { return itGetStruct(item_gobj); }) &&
-           rollback_restore_objects(
-               nGCCommonLinkIDWeapon,
-               snapshot->weapon_gobjs,
-               snapshot->weapons,
-               snapshot->weapon_count,
-               [](GObj* weapon_gobj) { return wpGetStruct(weapon_gobj); }) &&
-           rollback_restore_fighter_dobjs(snapshot) &&
-           rollback_restore_object_dobj_trees(snapshot->item_dobj_counts, snapshot->item_dobjs, snapshot->item_dobj_states, snapshot->item_dobj_extra_states, snapshot->item_count) &&
-           rollback_restore_object_dobj_trees(snapshot->weapon_dobj_counts, snapshot->weapon_dobjs, snapshot->weapon_dobj_states, snapshot->weapon_dobj_extra_states, snapshot->weapon_count);
+    const bool restored =
+        rollback_restore_gobjs(snapshot->fighter_gobjs, snapshot->fighter_gobj_states, snapshot->fighter_count) &&
+        rollback_restore_gobjs(snapshot->item_gobjs, snapshot->item_gobj_states, snapshot->item_count) &&
+        rollback_restore_gobjs(snapshot->weapon_gobjs, snapshot->weapon_gobj_states, snapshot->weapon_count) &&
+        rollback_restore_gobj_processes_all(snapshot->fighter_process_states, snapshot->fighter_count) &&
+        rollback_restore_gobj_processes_all(snapshot->item_process_states, snapshot->item_count) &&
+        rollback_restore_gobj_processes_all(snapshot->weapon_process_states, snapshot->weapon_count) &&
+        rollback_restore_objects(
+            nGCCommonLinkIDFighter,
+            snapshot->fighter_gobjs,
+            snapshot->fighters,
+            snapshot->fighter_count,
+            [](GObj* fighter_gobj) { return ftGetStruct(fighter_gobj); }) &&
+        rollback_restore_objects(
+            nGCCommonLinkIDItem,
+            snapshot->item_gobjs,
+            snapshot->items,
+            snapshot->item_count,
+            [](GObj* item_gobj) { return itGetStruct(item_gobj); }) &&
+        rollback_restore_objects(
+            nGCCommonLinkIDWeapon,
+            snapshot->weapon_gobjs,
+            snapshot->weapons,
+            snapshot->weapon_count,
+            [](GObj* weapon_gobj) { return wpGetStruct(weapon_gobj); }) &&
+        rollback_restore_fighter_dobjs(snapshot) &&
+        rollback_restore_object_dobj_trees(snapshot->item_dobj_counts, snapshot->item_dobjs, snapshot->item_dobj_states, snapshot->item_dobj_extra_states, snapshot->item_count) &&
+        rollback_restore_object_dobj_trees(snapshot->weapon_dobj_counts, snapshot->weapon_dobjs, snapshot->weapon_dobj_states, snapshot->weapon_dobj_extra_states, snapshot->weapon_count);
+
+    if (restored) {
+        rollback_sanitize_active_gobj_lists();
+        rollback_rebuild_process_priority_queues();
+        rollback_repair_camera_process();
+    }
+    return restored;
 }
 
 bool rollback_validate_snapshot(const RollbackSnapshot* snapshot)

@@ -4958,8 +4958,11 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
         }
         else fp->figatree = NULL;
 #ifdef PORT
-        port_log("SSB64: ftMainSetStatus - status=0x%x motion=%d figatree=%p anim_flags=0x%08x\n",
-            status_id, motion_id, fp->figatree, motion_desc->anim_desc.word);
+        if (rollback_crash_log_is_active() != 0)
+        {
+            rollback_crash_log_external("SSB64: ftMainSetStatus - status=0x%x motion=%d figatree=%p anim_flags=0x%08x\n",
+                status_id, motion_id, fp->figatree, motion_desc->anim_desc.word);
+        }
 #endif
         
         if (fp->figatree != NULL)
@@ -5039,11 +5042,17 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
                 joint->flags = DOBJ_FLAG_NONE;
             }
 #ifdef PORT
-            port_log("SSB64: ftMainSetStatus - before figatree attach status=0x%x motion=%d\n", status_id, motion_id);
+            if (rollback_crash_log_is_active() != 0)
+            {
+                rollback_crash_log_external("SSB64: ftMainSetStatus - before figatree attach status=0x%x motion=%d\n", status_id, motion_id);
+            }
 #endif
             lbCommonAddFighterPartsFigatree(fp->joints[nFTPartsJointTopN]->child, fp->figatree, frame_begin);
 #ifdef PORT
-            port_log("SSB64: ftMainSetStatus - after figatree attach status=0x%x motion=%d\n", status_id, motion_id);
+            if (rollback_crash_log_is_active() != 0)
+            {
+                rollback_crash_log_external("SSB64: ftMainSetStatus - after figatree attach status=0x%x motion=%d\n", status_id, motion_id);
+            }
 #endif
 
             if (anim_speed != DObjGetStruct(fighter_gobj)->anim_speed)
@@ -5148,19 +5157,28 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
         if (frame_begin != 0.0F)
         {
 #ifdef PORT
-            port_log("SSB64: ftMainSetStatus - before play forward events status=0x%x motion=%d frame_begin=%f\n",
-                status_id, motion_id, frame_begin);
+            if (rollback_crash_log_is_active() != 0)
+            {
+                rollback_crash_log_external("SSB64: ftMainSetStatus - before play forward events status=0x%x motion=%d frame_begin=%f\n",
+                    status_id, motion_id, frame_begin);
+            }
 #endif
             ftMainPlayAnimEventsForward(fighter_gobj);
         }
         else
         {
 #ifdef PORT
-            port_log("SSB64: ftMainSetStatus - before play all events status=0x%x motion=%d\n", status_id, motion_id);
+            if (rollback_crash_log_is_active() != 0)
+            {
+                rollback_crash_log_external("SSB64: ftMainSetStatus - before play all events status=0x%x motion=%d\n", status_id, motion_id);
+            }
 #endif
             ftMainPlayAnimEventsAll(fighter_gobj);
 #ifdef PORT
-            port_log("SSB64: ftMainSetStatus - after play all events status=0x%x motion=%d\n", status_id, motion_id);
+            if (rollback_crash_log_is_active() != 0)
+            {
+                rollback_crash_log_external("SSB64: ftMainSetStatus - after play all events status=0x%x motion=%d\n", status_id, motion_id);
+            }
 #endif
             ftMainRunUpdateColAnim(fighter_gobj);
         }

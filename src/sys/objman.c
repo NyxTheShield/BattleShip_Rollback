@@ -5,6 +5,7 @@
 #include <sys/taskman.h>
 #include <sys/objdisplay.h>
 #include <sys/rdp.h>
+#include <stdint.h>
 #include <stddef.h>
 
 extern void port_log(const char *fmt, ...);
@@ -21,6 +22,11 @@ extern void rollback_crash_log_external(const char *fmt, ...);
 
 #ifdef PORT
 static sb32 gcUnlinkGObjProcessFromPriorityQueueRobust(GObjProcess *gobjproc);
+
+static sb32 gcIsPortDebugFillPtr(const void *ptr)
+{
+	return (uintptr_t)ptr == (uintptr_t)0xCDCDCDCDCDCDCDCDull;
+}
 #endif
 
 // // // // // // // // // // // //
@@ -266,7 +272,9 @@ GObjProcess* gcGetGObjProcess(void)
 		sGCProcessHead = NULL;
 	}
 	else sGCProcessHead = sGCProcessHead->link_next;
-	if ((gobjproc->priority_next != NULL) || (gobjproc->priority_prev != NULL))
+	if (!gcIsPortDebugFillPtr(gobjproc->priority_next) &&
+	    !gcIsPortDebugFillPtr(gobjproc->priority_prev) &&
+	    ((gobjproc->priority_next != NULL) || (gobjproc->priority_prev != NULL)))
 	{
 		port_log("SSB64 rollback: gcGetGObjProcess unlinking stale queued proc=%p parent=%p priority=%u next=%p prev=%p\n",
 		         (void*)gobjproc, (void*)gobjproc->parent_gobj, (unsigned)gobjproc->priority,
@@ -2343,6 +2351,15 @@ void gcEjectGObj(GObj *gobj)
 	         (void*)gobj->link_next, (void*)gobj->link_prev);
 
 	gcEndProcessAll(gobj);
+#ifdef PORT
+	if ((gobj->gobjproc_head != NULL) || (gobj->gobjproc_tail != NULL))
+	{
+		port_log("SSB64 rollback: gcEjectGObj forced proc clear gobj=%p head=%p tail=%p\n",
+		         (void*)gobj, (void*)gobj->gobjproc_head, (void*)gobj->gobjproc_tail);
+		gobj->gobjproc_head = NULL;
+		gobj->gobjproc_tail = NULL;
+	}
+#endif
 
 	switch (gobj->obj_kind)
 	{
@@ -2685,6 +2702,18 @@ void gcDrawAll(void)
 			         (void*)gobj, gobj->id, (unsigned)gobj->dl_link_id,
 			         (void*)gobj->dl_link_next, (void*)gobj->dl_link_prev,
 			         (void*)gobj->link_next);
+			if (gobj->dl_link_prev != NULL)
+			{
+				gobj->dl_link_prev->dl_link_next = NULL;
+				sGCCommonDLLinks[gobj->dl_link_id] = gobj->dl_link_prev;
+			}
+			else
+			{
+				gGCCommonDLLinks[gobj->dl_link_id] = NULL;
+				sGCCommonDLLinks[gobj->dl_link_id] = NULL;
+			}
+			gobj->dl_link_next = NULL;
+			gobj->dl_link_prev = NULL;
 			break;
 		}
 #endif
@@ -2901,6 +2930,18 @@ void gcRunAll(void)
 				port_log("SSB64 rollback: gcRunAll hit free-list common link=%d gobj=%p id=%u next=%p prev=%p\n",
 				         i, (void*)gobj, gobj->id,
 				         (void*)gobj->link_next, (void*)gobj->link_prev);
+				if (gobj->link_prev != NULL)
+				{
+					gobj->link_prev->link_next = NULL;
+					sGCCommonLinks[i] = gobj->link_prev;
+				}
+				else
+				{
+					gGCCommonLinks[i] = NULL;
+					sGCCommonLinks[i] = NULL;
+				}
+				gobj->link_next = NULL;
+				gobj->link_prev = NULL;
 				break;
 			}
 #endif
