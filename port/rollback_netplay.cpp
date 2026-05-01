@@ -1319,6 +1319,40 @@ bool rollback_netplay_load_stress_test_session(const char* replay_path)
     return true;
 }
 
+bool rollback_netplay_start_synced_match(std::uint32_t p1_character,
+                                         std::uint32_t p2_character,
+                                         std::uint32_t stocks,
+                                         std::uint32_t frame_delay,
+                                         std::uint32_t local_player_index)
+{
+    p1_character = std::max(kRollbackMinCharacter, std::min(p1_character, kRollbackMaxCharacter));
+    p2_character = std::max(kRollbackMinCharacter, std::min(p2_character, kRollbackMaxCharacter));
+    stocks = std::max(kRollbackMinStocks, std::min(stocks, kRollbackMaxStocks));
+    frame_delay = std::min<std::uint32_t>(frame_delay, 30);
+    local_player_index = std::min<std::uint32_t>(local_player_index, kRollbackMaxControllers - 1);
+
+    rollback_reset_session_modes();
+    rollback_clear_frame_slots();
+    sRollbackNetplay.enabled = true;
+    sRollbackNetplay.test_delay_frames = static_cast<int>(frame_delay);
+    sRollbackNetplay.test_delay_controller = local_player_index;
+    sRollbackNetplay.p1_character = p1_character;
+    sRollbackNetplay.p2_character = p2_character;
+    sRollbackNetplay.stocks = stocks;
+
+    const int started = port_diag_start_rollback_vs_battle(static_cast<int>(p1_character),
+                                                           static_cast<int>(p2_character),
+                                                           static_cast<int>(stocks));
+    rollback_log("SSB64 netplay: synced match start p1=%u p2=%u stocks=%u delay=%u local=%u ok=%d\n",
+                 p1_character,
+                 p2_character,
+                 stocks,
+                 frame_delay,
+                 local_player_index + 1,
+                 started);
+    return started != 0;
+}
+
 void rollback_netplay_end_frame(std::uint32_t host_frame)
 {
     if (!sRollbackNetplay.battle_active) {

@@ -50,6 +50,11 @@ extern "C" void rollback_netplay_capture_game_controllers(void* controllers, std
 bool rollback_netplay_start_recording_session();
 bool rollback_netplay_load_recording_session(const char* replay_path);
 bool rollback_netplay_load_stress_test_session(const char* replay_path);
+bool rollback_netplay_start_synced_match(std::uint32_t p1_character,
+                                         std::uint32_t p2_character,
+                                         std::uint32_t stocks,
+                                         std::uint32_t frame_delay,
+                                         std::uint32_t local_player_index);
 
 bool rollback_netplay_get_latest_input(RollbackInputFrame* out_frame);
 bool rollback_netplay_load_state_for_frame(std::uint32_t frame);

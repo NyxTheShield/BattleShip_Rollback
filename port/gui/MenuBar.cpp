@@ -50,6 +50,7 @@ void MenuBar::DrawElement() {
 
     DrawFileMenu();
     DrawRollbackMenu();
+    DrawNetplayMenu();
     DrawViewMenu();
     DrawHelpMenu();
 
@@ -140,6 +141,21 @@ void MenuBar::DrawRollbackMenu() {
                 "Could not load the rollback recording for stress test. Check rollback.log next to BattleShip.exe.",
                 nullptr);
         }
+    }
+
+    ImGui::EndMenu();
+}
+
+void MenuBar::DrawNetplayMenu() {
+    if (!ImGui::BeginMenu("Netplay")) {
+        return;
+    }
+
+    if (ImGui::MenuItem("Host")) {
+        ToggleWindow("Netplay Host");
+    }
+    if (ImGui::MenuItem("Join")) {
+        ToggleWindow("Netplay Join");
     }
 
     ImGui::EndMenu();
