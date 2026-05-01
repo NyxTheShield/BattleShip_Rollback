@@ -4,6 +4,10 @@
 #include <ef/efdef.h>
 
 extern u16 gSYSinTable[0x800];
+#ifdef PORT
+extern void port_log(const char *fmt, ...);
+extern void rollback_crash_log_external(const char *fmt, ...);
+#endif
 
 // // // // // // // // // // // //
 //                               //
@@ -1515,6 +1519,9 @@ void lbParticleStructFuncRun(GObj *gobj)
 	LBParticle *prev_pc;
 	LBParticle *current_pc;
 	LBParticle *next_pc;
+#ifdef PORT
+	u32 visited;
+#endif
 
 	for (i = 0; i < ARRAY_COUNT(sLBParticleStructsAllocLinks); i++, flags >>= 1)
 	{
@@ -1526,8 +1533,34 @@ void lbParticleStructFuncRun(GObj *gobj)
 
 		current_pc = sLBParticleStructsAllocLinks[i];
 
+#ifdef PORT
+		visited = 0;
+#endif
 		while (current_pc != NULL)
 		{
+#ifdef PORT
+			if (++visited > 1024)
+			{
+				port_log("LBP clip bank=%d pc=%p nx=%p pv=%p g=%p fl=%08x\n",
+				         i, (void*)current_pc, (void*)current_pc->next, (void*)prev_pc, (void*)gobj, gobj->flags);
+				rollback_crash_log_external("LBP clip bank=%d pc=%p nx=%p pv=%p g=%p fl=%08x\n",
+				         i, (void*)current_pc, (void*)current_pc->next, (void*)prev_pc, (void*)gobj, gobj->flags);
+				if (prev_pc != NULL)
+				{
+					prev_pc->next = NULL;
+				}
+				else sLBParticleStructsAllocLinks[i] = NULL;
+				break;
+			}
+			if (current_pc->next == current_pc)
+			{
+				port_log("LBP self bank=%d pc=%p g=%p fl=%08x\n",
+				         i, (void*)current_pc, (void*)gobj, gobj->flags);
+				rollback_crash_log_external("LBP self bank=%d pc=%p g=%p fl=%08x\n",
+				         i, (void*)current_pc, (void*)gobj, gobj->flags);
+				current_pc->next = NULL;
+			}
+#endif
 			next_pc = lbParticleUpdateStruct(current_pc, prev_pc, i);
 
 			if (current_pc->next == next_pc)

@@ -403,10 +403,7 @@ void WatchdogLoop() {
 
             /* Write via both port_log (persistent) and stderr (terminal). */
             const char *fmt =
-                "SSB64: WATCHDOG HANG since_frame=%llums since_yield=%llums "
-                "active_tid=%d(%s) active_elapsed=%llums "
-                "scene=%u(%s) prev=%u(%s) global_frame=%llu rollback_battle_frame=%u rollback_host_frame=%u yield_count=%llu "
-                "gc_phase=%d(%s) gc_gobj=%p id=%u kind=%u gc_func=%p gc_proc=%p proc_kind=%u proc_pri=%u\n";
+                "HANG sf=%llu sy=%llu tid=%d/%s ae=%llu sc=%u/%s prev=%u/%s gf=%llu bf=%u hf=%u yc=%llu phase=%d/%s g=%p id=%u ok=%u fn=%p proc=%p pk=%u pp=%u\n";
 
             port_log(fmt,
                      (unsigned long long)since_frame_ms,

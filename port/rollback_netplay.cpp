@@ -117,7 +117,7 @@ constexpr std::uint32_t kRollbackMaxStocks = 99;
 constexpr std::uint32_t kRollbackHashMismatchLogLimit = 20;
 constexpr std::uint32_t kRollbackPlaybackInputLeadFrames = 0;
 constexpr std::uint32_t kRollbackCrashLogPreTargetFrames = 10;
-constexpr std::uint32_t kRollbackCrashLogPostTargetFrames = 240;
+constexpr std::uint32_t kRollbackCrashLogPostTargetFrames = 10;
 constexpr std::uint32_t kRollbackCrashLogPreSnapshotFrames = 10;
 
 struct RollbackNetplayConfig {
@@ -755,7 +755,7 @@ bool rollback_start_resim_test(std::uint32_t target_frame)
                  target_frame,
                  start_frame,
                  target_frame - start_frame);
-    rollback_crash_log_external("SSB64 rollback crash window: SIMULATED ROLLBACK JUMP target=%u snapshot=%u replay_frames=%u active_window=%u..%u\n",
+    rollback_crash_log_external("JMP t=%u s=%u n=%u w=%u..%u\n",
                                 target_frame,
                                 start_frame,
                                 target_frame - start_frame,
@@ -932,12 +932,11 @@ void rollback_netplay_init()
     {
         std::ofstream crash_log(rollback_get_crash_log_path(), std::ios::trunc);
         if (crash_log.is_open()) {
-            crash_log << "SSB64 rollback crash window log initialized\n";
-            crash_log << "target=" << sRollbackNetplay.resim_test_frame
-                      << " capture_window=" << sRollbackNetplay.crash_log_start
+            crash_log << "INIT t=" << sRollbackNetplay.resim_test_frame
+                      << " w=" << sRollbackNetplay.crash_log_start
                       << ".." << sRollbackNetplay.crash_log_end
-                      << " resim_window=" << sRollbackNetplay.resim_test_window
-                      << " enabled=" << (sRollbackNetplay.crash_log_window_enabled ? 1 : 0)
+                      << " rw=" << sRollbackNetplay.resim_test_window
+                      << " en=" << (sRollbackNetplay.crash_log_window_enabled ? 1 : 0)
                       << "\n";
         }
     }
@@ -955,7 +954,7 @@ void rollback_netplay_init()
             rollback_log("SSB64 rollback replay: resim test armed; frame=%u window=%u\n",
                          sRollbackNetplay.resim_test_frame,
                          sRollbackNetplay.resim_test_window);
-            rollback_crash_log_external("SSB64 rollback crash window armed: frame=%u log_frames=%u..%u resim_window=%u\n",
+            rollback_crash_log_external("ARM t=%u w=%u..%u rw=%u\n",
                                         sRollbackNetplay.resim_test_frame,
                                         sRollbackNetplay.crash_log_start,
                                         sRollbackNetplay.crash_log_end,
@@ -1012,12 +1011,6 @@ void rollback_netplay_begin_frame(std::uint32_t host_frame)
     frame_slot.has_input = true;
     frame_slot.has_snapshot = false;
 
-    if (rollback_crash_log_is_active()) {
-        rollback_crash_log_external("SSB64 rollback crash window: BEGIN battle_frame=%u host_frame=%u resim_active=%d\n",
-                                    sRollbackNetplay.battle_frame,
-                                    sRollbackNetplay.host_frame,
-                                    sRollbackNetplay.resim_test_active ? 1 : 0);
-    }
 }
 
 void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_t pad_stride)
@@ -1303,7 +1296,7 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
             }
         }
         if (rollback_crash_log_is_active()) {
-            rollback_crash_log_external("SSB64 rollback crash window: END battle_frame=%u host_frame=%u state=0x%016llx battle=0x%016llx f0=0x%016llx f1=0x%016llx saved=%u failed=%u resim_active=%d\n",
+            rollback_crash_log_external("F f=%u h=%u s=%016llx b=%016llx p0=%016llx p1=%016llx sv=%u fl=%u r=%d\n",
                                         sRollbackNetplay.battle_frame,
                                         sRollbackNetplay.host_frame,
                                         static_cast<unsigned long long>(state_hash.state),

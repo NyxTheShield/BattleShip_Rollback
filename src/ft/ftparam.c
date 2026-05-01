@@ -1945,7 +1945,7 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         arg7,
         effect_pos,
         effect_scatter);
-    if (rollback_crash_log_is_active())
+    if (0 && rollback_crash_log_is_active())
     {
         rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect enter fighter=%p id=%u status=0x%x motion=%d fkind=%d effect_id=%d joint_id=%d lr=%d scale_pos=%d arg7=0x%x effect_pos=%p scatter=%p\n",
             fighter_gobj,
@@ -2055,7 +2055,7 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         pos.z,
         fp,
         ((joint_id >= 0) ? fp->joints[joint_id] : NULL));
-    if (rollback_crash_log_is_active())
+    if (0 && rollback_crash_log_is_active())
     {
         rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect dispatch effect_id=%d joint_id=%d pos=(%f,%f,%f) fp=%p joint=%p\n",
             effect_id,
@@ -2292,7 +2292,7 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         fighter_gobj->id,
         effect_id,
         effect);
-    if (rollback_crash_log_is_active())
+    if (0 && rollback_crash_log_is_active())
     {
         rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect exit fighter=%p id=%u effect_id=%d result=%p\n",
             fighter_gobj,

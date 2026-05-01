@@ -3005,7 +3005,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
         f_index,
         sEFManagerStructsFreeNum,
         sEFManagerStructsAllocFree);
-    if (rollback_crash_log_is_active())
+    if (0 && rollback_crash_log_is_active())
     {
         rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect enter pos=(%f,%f,%f) lr=%d f_index=%f free_structs=%d alloc_head=%p\n",
             pos->x,
@@ -3024,14 +3024,14 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
     if (ep == NULL)
     {
 #ifdef PORT
-        rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect no EFStruct free_structs=%d alloc_head=%p\n",
+        rollback_crash_log_external("EF dust no_struct free=%d h=%p\n",
             sEFManagerStructsFreeNum,
             sEFManagerStructsAllocFree);
 #endif
         return NULL;
     }
 #ifdef PORT
-    if (rollback_crash_log_is_active())
+    if (0 && rollback_crash_log_is_active())
     {
         rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after EFStruct ep=%p free_structs=%d next_alloc=%p\n",
             ep,
@@ -3047,14 +3047,14 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
         efManagerSetPrevStructAlloc(ep);
 
 #ifdef PORT
-        rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect no GObj ep=%p\n", ep);
+        rollback_crash_log_external("EF dust no_gobj ep=%p\n", ep);
 #endif
         return NULL;
     }
     effect_gobj->user_data.p = ep;
 
 #ifdef PORT
-    if (rollback_crash_log_is_active())
+    if (0 && rollback_crash_log_is_active())
     {
         rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after GObj gobj=%p id=%u kind=%u link=%u prev=%p next=%p ep=%p\n",
             effect_gobj,
@@ -3066,7 +3066,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
             ep);
     }
     port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)lbParticleMakeScriptID, ep, 0x55, 2);
-    if (rollback_crash_log_is_active())
+    if (0 && rollback_crash_log_is_active())
     {
         rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect before particle gobj=%p id=%u ep=%p script=0x%x\n",
             effect_gobj,
@@ -3081,7 +3081,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
     {
 #ifdef PORT
         port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)lbParticleAddTransformForStruct, pc, 0x55, 3);
-        if (rollback_crash_log_is_active())
+        if (0 && rollback_crash_log_is_active())
         {
             rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect particle ok gobj=%p id=%u ep=%p pc=%p\n",
                 effect_gobj,
@@ -3095,7 +3095,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
         if (xf != NULL)
         {
 #ifdef PORT
-            if (rollback_crash_log_is_active())
+            if (0 && rollback_crash_log_is_active())
             {
                 rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect transform ok gobj=%p id=%u ep=%p pc=%p xf=%p users=%d\n",
                     effect_gobj,
@@ -3111,7 +3111,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
 
 #ifdef PORT
             port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)LBParticleProcessStruct, pc, 0x55, 4);
-            if (rollback_crash_log_is_active())
+            if (0 && rollback_crash_log_is_active())
             {
                 rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect before LBParticleProcessStruct gobj=%p id=%u ep=%p pc=%p xf=%p users=%d\n",
                     effect_gobj,
@@ -3124,7 +3124,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
 #endif
             LBParticleProcessStruct(pc);
 #ifdef PORT
-            if (rollback_crash_log_is_active())
+            if (0 && rollback_crash_log_is_active())
             {
                 rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after LBParticleProcessStruct gobj=%p id=%u ep=%p pc=%p xf=%p users=%d\n",
                     effect_gobj,
@@ -3139,7 +3139,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
             if (xf->users_num == 0)
             {
 #ifdef PORT
-                rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect transform users zero gobj=%p id=%u ep=%p pc=%p xf=%p\n",
+                rollback_crash_log_external("EF dust xf0 g=%p id=%u ep=%p pc=%p xf=%p\n",
                     effect_gobj,
                     effect_gobj->id,
                     ep,
@@ -3150,7 +3150,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
             }
 #ifdef PORT
             port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)gcAddGObjProcess, pc, 0x55, 5);
-            if (rollback_crash_log_is_active())
+            if (0 && rollback_crash_log_is_active())
             {
                 rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect before gcAddGObjProcess gobj=%p id=%u ep=%p pc=%p xf=%p\n",
                     effect_gobj,
@@ -3162,7 +3162,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
 #endif
             gcAddGObjProcess(effect_gobj, efManagerDustLightProcUpdate, nGCProcessKindFunc, 3);
 #ifdef PORT
-            if (rollback_crash_log_is_active())
+            if (0 && rollback_crash_log_is_active())
             {
                 rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after gcAddGObjProcess gobj=%p id=%u ep=%p pc=%p xf=%p\n",
                     effect_gobj,
@@ -3205,7 +3205,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
         effect_gobj,
         ep,
         pc);
-    if (rollback_crash_log_is_active())
+    if (0 && rollback_crash_log_is_active())
     {
         rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect exit gobj=%p ep=%p pc=%p\n",
             effect_gobj,
