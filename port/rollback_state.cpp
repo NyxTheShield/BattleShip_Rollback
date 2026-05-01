@@ -23,6 +23,7 @@ extern "C" {
 #include <sc/scmanager.h>
 #include <sc/sctypes.h>
 #include <sys/controller.h>
+#include <sys/objhelper.h>
 #include <sys/objman.h>
 #include <sys/utils.h>
 #include <wp/weapon.h>
@@ -173,6 +174,10 @@ const char* rollback_weapon_kind_name(std::int32_t kind)
     default: return "Weapon";
     }
 }
+
+void rollback_rebuild_process_priority_queues();
+bool rollback_is_wpstruct_in_active_gobjs(WPStruct* wp_struct);
+bool rollback_is_active_weapon_gobj(GObj* gobj);
 
 } // namespace
 
@@ -935,6 +940,110 @@ void rollback_release_detached_process(GObjProcess* process)
     }
 }
 
+void rollback_unlink_active_gobj_by_scan(GObj* gobj)
+{
+    if (gobj == nullptr || gobj->link_id >= GC_COMMON_MAX_LINKS) {
+        return;
+    }
+
+    GObj* previous_gobj = nullptr;
+    GObj* current_gobj = gGCCommonLinks[gobj->link_id];
+
+    for (std::uint32_t visited = 0; current_gobj != nullptr && visited < 4096; visited++) {
+        GObj* next_gobj = (current_gobj->link_next == current_gobj) ? nullptr : current_gobj->link_next;
+
+        if (current_gobj == gobj) {
+            if (previous_gobj != nullptr) {
+                previous_gobj->link_next = next_gobj;
+            } else {
+                gGCCommonLinks[gobj->link_id] = next_gobj;
+            }
+            if (next_gobj != nullptr) {
+                next_gobj->link_prev = previous_gobj;
+            } else {
+                sGCCommonLinks[gobj->link_id] = previous_gobj;
+            }
+            gobj->link_next = nullptr;
+            gobj->link_prev = nullptr;
+            return;
+        }
+        previous_gobj = current_gobj;
+        current_gobj = next_gobj;
+    }
+}
+
+void rollback_unlink_dl_gobj_by_scan(GObj* gobj)
+{
+    if (gobj == nullptr || gobj->dl_link_id >= GC_COMMON_MAX_DLLINKS) {
+        return;
+    }
+
+    GObj* previous_gobj = nullptr;
+    GObj* current_gobj = gGCCommonDLLinks[gobj->dl_link_id];
+
+    for (std::uint32_t visited = 0; current_gobj != nullptr && visited < 4096; visited++) {
+        GObj* next_gobj = (current_gobj->dl_link_next == current_gobj) ? nullptr : current_gobj->dl_link_next;
+
+        if (current_gobj == gobj) {
+            if (previous_gobj != nullptr) {
+                previous_gobj->dl_link_next = next_gobj;
+            } else {
+                gGCCommonDLLinks[gobj->dl_link_id] = next_gobj;
+            }
+            if (next_gobj != nullptr) {
+                next_gobj->dl_link_prev = previous_gobj;
+            } else {
+                sGCCommonDLLinks[gobj->dl_link_id] = previous_gobj;
+            }
+            gobj->dl_link_next = nullptr;
+            gobj->dl_link_prev = nullptr;
+            gobj->dl_link_id = GC_COMMON_MAX_DLLINKS;
+            return;
+        }
+        previous_gobj = current_gobj;
+        current_gobj = next_gobj;
+    }
+
+    gobj->dl_link_next = nullptr;
+    gobj->dl_link_prev = nullptr;
+    gobj->dl_link_id = GC_COMMON_MAX_DLLINKS;
+}
+
+void rollback_free_restored_orphan_weapon_gobj(GObj* weapon_gobj)
+{
+    if (!rollback_is_active_weapon_gobj(weapon_gobj)) {
+        return;
+    }
+
+    WPStruct* wp = (weapon_gobj->user_data.p != nullptr) ? wpGetStruct(weapon_gobj) : nullptr;
+    GObjProcess* process = weapon_gobj->gobjproc_head;
+
+    if (process != nullptr && process->parent_gobj == weapon_gobj) {
+        process->link_next = nullptr;
+        process->link_prev = nullptr;
+        rollback_release_detached_process(process);
+    }
+    weapon_gobj->gobjproc_head = nullptr;
+    weapon_gobj->gobjproc_tail = nullptr;
+
+    if (weapon_gobj->obj_kind == nGCCommonAppendDObj && weapon_gobj->obj != nullptr) {
+        gcRemoveDObjAll(weapon_gobj);
+    }
+
+    rollback_unlink_dl_gobj_by_scan(weapon_gobj);
+    rollback_unlink_active_gobj_by_scan(weapon_gobj);
+
+    if (wp != nullptr && !rollback_is_wpstruct_in_active_gobjs(wp)) {
+        wp->p_sfx = nullptr;
+        wp->sfx_id = 0;
+        wp->next = sWPManagerStructsAllocFree;
+        sWPManagerStructsAllocFree = wp;
+    }
+
+    weapon_gobj->user_data.p = nullptr;
+    gcSetGObjPrevAlloc(weapon_gobj);
+}
+
 bool rollback_is_gobj_in_free_list(GObj* gobj)
 {
     if (gobj == nullptr) {
@@ -976,6 +1085,209 @@ bool rollback_is_gobj_in_active_common_lists(GObj* gobj)
         }
     }
     return false;
+}
+
+bool rollback_is_active_weapon_gobj(GObj* gobj)
+{
+    if (gobj == nullptr ||
+        gobj->id != nGCCommonKindWeapon ||
+        gobj->user_data.p == nullptr ||
+        rollback_is_gobj_in_free_list(gobj)) {
+        return false;
+    }
+
+    std::size_t visited = 0;
+    for (GObj* weapon_gobj = gGCCommonLinks[nGCCommonLinkIDWeapon];
+         weapon_gobj != nullptr && visited < 4096;
+         weapon_gobj = weapon_gobj->link_next, visited++) {
+        if (weapon_gobj == gobj) {
+            return true;
+        }
+        if (weapon_gobj->link_next == weapon_gobj) {
+            break;
+        }
+    }
+    return false;
+}
+
+void rollback_sanitize_pkthunder_weapon_links()
+{
+    std::uint32_t repaired_trails = 0;
+    std::uint32_t destroyed_trails = 0;
+
+    std::size_t head_visited = 0;
+    for (GObj* weapon_gobj = gGCCommonLinks[nGCCommonLinkIDWeapon];
+         weapon_gobj != nullptr;
+         weapon_gobj = weapon_gobj->link_next, head_visited++) {
+        if (head_visited >= 4096) {
+            break;
+        }
+        WPStruct* wp = static_cast<WPStruct*>(weapon_gobj->user_data.p);
+
+        if (wp != nullptr && wp->kind == nWPKindPKThunderHead) {
+            for (std::size_t trail_index = 0;
+                 trail_index < ARRAY_COUNT(wp->weapon_vars.pkthunder.trail_gobj);
+                 trail_index++) {
+                wp->weapon_vars.pkthunder.trail_gobj[trail_index] = nullptr;
+            }
+        }
+        if (weapon_gobj->link_next == weapon_gobj) {
+            break;
+        }
+    }
+
+    std::size_t trail_visited = 0;
+    for (GObj* weapon_gobj = gGCCommonLinks[nGCCommonLinkIDWeapon];
+         weapon_gobj != nullptr;
+         weapon_gobj = weapon_gobj->link_next, trail_visited++) {
+        if (trail_visited >= 4096) {
+            break;
+        }
+        WPStruct* wp = static_cast<WPStruct*>(weapon_gobj->user_data.p);
+
+        if (wp != nullptr && wp->kind == nWPKindPKThunderTrail) {
+            GObj* head_gobj = wp->weapon_vars.pkthunder_trail.head_gobj;
+            GObj* parent_gobj = wp->weapon_vars.pkthunder_trail.parent_gobj;
+            WPStruct* head_wp = rollback_is_active_weapon_gobj(head_gobj) ? static_cast<WPStruct*>(head_gobj->user_data.p) : nullptr;
+            const bool has_valid_head = (head_wp != nullptr && head_wp->kind == nWPKindPKThunderHead);
+            const bool has_valid_parent = rollback_is_active_weapon_gobj(parent_gobj);
+            const std::size_t trail_index = static_cast<std::size_t>(wp->weapon_vars.pkthunder_trail.trail_id);
+            const bool has_valid_index = trail_index < (ARRAY_COUNT(wp->weapon_vars.pkthunder.trail_gobj) - 1);
+
+            if (!has_valid_head || !has_valid_parent || !has_valid_index) {
+                wp->weapon_vars.pkthunder_trail.status = nWPNessPKThunderStatusDestroy;
+                wp->weapon_vars.pkthunder_trail.head_gobj = nullptr;
+                wp->weapon_vars.pkthunder_trail.parent_gobj = nullptr;
+                destroyed_trails++;
+            } else {
+                head_wp->weapon_vars.pkthunder.trail_gobj[trail_index] = weapon_gobj;
+                repaired_trails++;
+            }
+        }
+        if (weapon_gobj->link_next == weapon_gobj) {
+            break;
+        }
+    }
+
+    if (rollback_crash_log_is_active() && (repaired_trails != 0 || destroyed_trails != 0)) {
+        rollback_crash_log_external("PKT san rep=%u del=%u\n", repaired_trails, destroyed_trails);
+    }
+}
+
+void rollback_clear_unsnapshotted_audio_handles()
+{
+    std::uint32_t fighters_cleared = 0;
+    std::uint32_t weapons_cleared = 0;
+
+    std::size_t fighter_visited = 0;
+    for (GObj* fighter_gobj = gGCCommonLinks[nGCCommonLinkIDFighter];
+         fighter_gobj != nullptr && fighter_visited < 4096;
+         fighter_gobj = fighter_gobj->link_next, fighter_visited++) {
+        FTStruct* fp = (fighter_gobj->user_data.p != nullptr) ? ftGetStruct(fighter_gobj) : nullptr;
+
+        if (fp != nullptr && (fp->p_sfx != nullptr || fp->p_voice != nullptr || fp->p_loop_sfx != nullptr ||
+                              fp->sfx_id != 0 || fp->voice_id != 0 || fp->loop_sfx_id != 0)) {
+            fp->p_sfx = nullptr;
+            fp->sfx_id = 0;
+            fp->p_voice = nullptr;
+            fp->voice_id = 0;
+            fp->p_loop_sfx = nullptr;
+            fp->loop_sfx_id = 0;
+            fighters_cleared++;
+        }
+        if (fighter_gobj->link_next == fighter_gobj) {
+            break;
+        }
+    }
+
+    std::size_t weapon_visited = 0;
+    for (GObj* weapon_gobj = gGCCommonLinks[nGCCommonLinkIDWeapon];
+         weapon_gobj != nullptr && weapon_visited < 4096;
+         weapon_gobj = weapon_gobj->link_next, weapon_visited++) {
+        WPStruct* wp = (weapon_gobj->user_data.p != nullptr) ? wpGetStruct(weapon_gobj) : nullptr;
+
+        if (wp != nullptr && (wp->p_sfx != nullptr || wp->sfx_id != 0)) {
+            wp->p_sfx = nullptr;
+            wp->sfx_id = 0;
+            weapons_cleared++;
+        }
+        if (weapon_gobj->link_next == weapon_gobj) {
+            break;
+        }
+    }
+
+    if (rollback_crash_log_is_active() && (fighters_cleared != 0 || weapons_cleared != 0)) {
+        rollback_crash_log_external("AUD clr f=%u w=%u\n", fighters_cleared, weapons_cleared);
+    }
+}
+
+void rollback_sanitize_after_frame_impl()
+{
+    std::uint32_t pkthunder_trails_cleared = 0;
+    std::uint32_t pkthunder_trails_ejected = 0;
+    GObj* trails_to_eject[kRollbackMaxWeapons]{};
+
+    std::size_t weapon_visited = 0;
+    for (GObj* weapon_gobj = gGCCommonLinks[nGCCommonLinkIDWeapon];
+         weapon_gobj != nullptr && weapon_visited < 4096;
+         weapon_gobj = weapon_gobj->link_next, weapon_visited++) {
+        WPStruct* wp = (weapon_gobj->user_data.p != nullptr) ? wpGetStruct(weapon_gobj) : nullptr;
+
+        if (wp != nullptr &&
+            wp->kind == nWPKindPKThunderTrail &&
+            (wp->weapon_vars.pkthunder_trail.status & nWPNessPKThunderStatusDestroy)) {
+            const bool has_active_head = rollback_is_active_weapon_gobj(wp->weapon_vars.pkthunder_trail.head_gobj);
+            const bool has_active_parent = rollback_is_active_weapon_gobj(wp->weapon_vars.pkthunder_trail.parent_gobj);
+
+            if (!has_active_head) {
+                wp->weapon_vars.pkthunder_trail.head_gobj = nullptr;
+                pkthunder_trails_cleared++;
+            }
+            if (!has_active_parent) {
+                wp->weapon_vars.pkthunder_trail.parent_gobj = nullptr;
+                pkthunder_trails_cleared++;
+            }
+            if ((!has_active_head || !has_active_parent) && pkthunder_trails_ejected < kRollbackMaxWeapons) {
+                trails_to_eject[pkthunder_trails_ejected++] = weapon_gobj;
+            }
+        }
+        if (weapon_gobj->link_next == weapon_gobj) {
+            break;
+        }
+    }
+
+    if (rollback_crash_log_is_active() && (pkthunder_trails_cleared != 0 || pkthunder_trails_ejected != 0)) {
+        rollback_crash_log_external("PKT post pre clr=%u ej=%u\n", pkthunder_trails_cleared, pkthunder_trails_ejected);
+    }
+
+    for (std::uint32_t trail_index = 0; trail_index < pkthunder_trails_ejected; trail_index++) {
+        GObj* trail_gobj = trails_to_eject[trail_index];
+        if (rollback_is_active_weapon_gobj(trail_gobj)) {
+            WPStruct* wp = (trail_gobj->user_data.p != nullptr) ? wpGetStruct(trail_gobj) : nullptr;
+            if (rollback_crash_log_is_active()) {
+                GObjProcess* process = trail_gobj->gobjproc_head;
+                rollback_crash_log_external("PKT ej i=%u g=%p wp=%p obj=%p nx=%p pv=%p pr=%p pn=%p pp=%p po=%p\n",
+                                            trail_index,
+                                            trail_gobj,
+                                            wp,
+                                            trail_gobj->obj,
+                                            trail_gobj->link_next,
+                                            trail_gobj->link_prev,
+                                            process,
+                                            (process != nullptr) ? process->link_next : nullptr,
+                                            (process != nullptr) ? process->link_prev : nullptr,
+                                            (process != nullptr) ? process->parent_gobj : nullptr);
+            }
+            rollback_free_restored_orphan_weapon_gobj(trail_gobj);
+        }
+    }
+
+    if (rollback_crash_log_is_active() && (pkthunder_trails_cleared != 0 || pkthunder_trails_ejected != 0)) {
+        rollback_crash_log_external("PKT post done clr=%u ej=%u\n", pkthunder_trails_cleared, pkthunder_trails_ejected);
+    }
+    if (pkthunder_trails_ejected != 0) {
+        rollback_rebuild_process_priority_queues();
+    }
 }
 
 std::uint32_t rollback_count_active_common_gobjs()
@@ -2077,6 +2389,11 @@ bool rollback_restore_raw_pools(const RollbackSnapshot* snapshot)
 
 } // namespace
 
+void rollback_sanitize_after_frame()
+{
+    rollback_sanitize_after_frame_impl();
+}
+
 void rollback_init()
 {
 }
@@ -2262,6 +2579,8 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
         rollback_rebuild_dobj_free_list_excluding_active();
         rollback_rebuild_wpstruct_free_list_excluding_active();
         rollback_rebuild_efstruct_free_list_excluding_active();
+        rollback_sanitize_pkthunder_weapon_links();
+        rollback_clear_unsnapshotted_audio_handles();
         rollback_log_weapon_snapshot("load-after-sanitize", snapshot->frame_number, snapshot->weapon_gobjs, snapshot->weapon_count);
         rollback_log_weapon_active_chain("load-after-sanitize", snapshot->frame_number);
         rollback_rebuild_process_priority_queues();

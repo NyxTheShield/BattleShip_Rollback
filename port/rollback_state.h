@@ -61,6 +61,7 @@ void rollback_destroy_snapshot(RollbackSnapshot* snapshot);
 
 bool rollback_save_state(uint32_t frame, RollbackSnapshot* snapshot);
 bool rollback_load_state(const RollbackSnapshot* snapshot);
+void rollback_sanitize_after_frame();
 bool rollback_validate_snapshot(const RollbackSnapshot* snapshot);
 bool rollback_hash_state(uint32_t frame, uint64_t* out_hash);
 bool rollback_hash_state_parts(uint32_t frame, RollbackStateHashParts* out_parts);

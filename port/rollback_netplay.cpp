@@ -1389,6 +1389,9 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
         rollback_log("SSB64 rollback replay: failed to hash frame %u\n", sRollbackNetplay.battle_frame);
     }
 
+    if (sRollbackNetplay.resim_test_active) {
+        rollback_sanitize_after_frame();
+    }
     sRollbackNetplay.battle_frame++;
 }
 
@@ -1441,7 +1444,9 @@ extern "C" int rollback_vfx_disabled(void)
 
 extern "C" int rollback_effect_gobjs_disabled(void)
 {
-    return (sRollbackNetplay.disable_vfx || sRollbackNetplay.disable_effect_gobjs) ? 1 : 0;
+    return (sRollbackNetplay.disable_vfx ||
+            sRollbackNetplay.disable_effect_gobjs ||
+            (sRollbackNetplay.enabled && sRollbackNetplay.battle_active)) ? 1 : 0;
 }
 
 extern "C" int rollback_particles_disabled(void)
