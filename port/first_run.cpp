@@ -225,10 +225,10 @@ bool ExtractAssetsIfNeeded(const std::string& target_o2r_path, bool silent) {
 
     // Compose: cd "<runDir>" && "<torch>" o2r "<rom>"
     //
-    // Append the ssb64.log path to the child's stdio. Our parent process
+    // Append the extraction log path to the child's stdio. Our parent process
     // has spdlog and assorted file descriptors open; if the child writes
     // to a closed/redirected stdout it can be killed by SIGPIPE (status
-    // 141). Routing both streams to ssb64.log keeps the extraction trace
+    // 141). Routing both streams to a file keeps the extraction trace
     // diagnosable and isolates us from stdio inheritance quirks.
     const std::string logPath = Ship::Context::GetPathRelativeToAppDirectory(
         "logs/torch-extract.log");

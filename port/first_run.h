@@ -13,7 +13,7 @@ namespace ssb64 {
  * performed (no ROM, no torch, or torch failed) — caller should surface a
  * user-facing error.
  *
- * Logs every step via port_log so failures are diagnosable from ssb64.log.
+ * Logs every step via port_log so failures are diagnosable from debug.log.
  */
 // silent=true suppresses native SDL_ShowSimpleMessageBox popups. The
 // ImGui wizard sets this so failures land in the wizard's own status

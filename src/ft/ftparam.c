@@ -6,6 +6,20 @@
 #include <sys/objanim.h>
 #include <sys/audio.h>
 extern void func_80026738_27338(void *arg0);
+#ifdef PORT
+extern void port_log(const char *fmt, ...);
+extern void port_watchdog_note_gc_context(
+    int phase,
+    const void *gobj,
+    unsigned int gobj_id,
+    unsigned int gobj_kind,
+    const void *func,
+    const void *proc,
+    unsigned int proc_kind,
+    unsigned int proc_priority);
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
+#endif
 
 extern alSoundEffect* func_800269C0_275C0(u16);
 
@@ -1887,6 +1901,39 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
 
     effect = NULL;
 
+#ifdef PORT
+    port_log("SSB64 rollback: ftParamMakeEffect enter fighter=%p id=%u status=0x%x motion=%d fkind=%d effect_id=%d joint_id=%d lr=%d scale_pos=%d arg7=0x%x effect_pos=%p scatter=%p\n",
+        fighter_gobj,
+        fighter_gobj->id,
+        fp->status_id,
+        fp->motion_id,
+        fp->fkind,
+        effect_id,
+        joint_id,
+        lr,
+        is_scale_pos,
+        arg7,
+        effect_pos,
+        effect_scatter);
+    if (rollback_crash_log_is_active())
+    {
+        rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect enter fighter=%p id=%u status=0x%x motion=%d fkind=%d effect_id=%d joint_id=%d lr=%d scale_pos=%d arg7=0x%x effect_pos=%p scatter=%p\n",
+            fighter_gobj,
+            fighter_gobj->id,
+            fp->status_id,
+            fp->motion_id,
+            fp->fkind,
+            effect_id,
+            joint_id,
+            lr,
+            is_scale_pos,
+            arg7,
+            effect_pos,
+            effect_scatter);
+    }
+    port_watchdog_note_gc_context(19, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftParamMakeEffect, NULL, effect_id, joint_id);
+#endif
+
     switch (effect_id)
     {
     case nEFKindChargeSparkle:
@@ -1969,6 +2016,27 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         }
         gmCollisionGetFighterPartsWorldPosition(fp->joints[joint_id], &pos);
     }
+#ifdef PORT
+    port_log("SSB64 rollback: ftParamMakeEffect dispatch effect_id=%d joint_id=%d pos=(%f,%f,%f) fp=%p joint=%p\n",
+        effect_id,
+        joint_id,
+        pos.x,
+        pos.y,
+        pos.z,
+        fp,
+        ((joint_id >= 0) ? fp->joints[joint_id] : NULL));
+    if (rollback_crash_log_is_active())
+    {
+        rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect dispatch effect_id=%d joint_id=%d pos=(%f,%f,%f) fp=%p joint=%p\n",
+            effect_id,
+            joint_id,
+            pos.x,
+            pos.y,
+            pos.z,
+            fp,
+            ((joint_id >= 0) ? fp->joints[joint_id] : NULL));
+    }
+#endif
     switch (effect_id)
     {
     case nEFKindDamageNormal:
@@ -2188,6 +2256,21 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         efManagerFireSparkMakeEffect(fighter_gobj);
         break;
     }
+#ifdef PORT
+    port_log("SSB64 rollback: ftParamMakeEffect exit fighter=%p id=%u effect_id=%d result=%p\n",
+        fighter_gobj,
+        fighter_gobj->id,
+        effect_id,
+        effect);
+    if (rollback_crash_log_is_active())
+    {
+        rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect exit fighter=%p id=%u effect_id=%d result=%p\n",
+            fighter_gobj,
+            fighter_gobj->id,
+            effect_id,
+            effect);
+    }
+#endif
     return effect;
 }
 

@@ -23,6 +23,11 @@ bool rollback_netplay_is_battle_active();
 void rollback_netplay_begin_frame(std::uint32_t host_frame);
 void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_t pad_stride);
 void rollback_netplay_end_frame(std::uint32_t host_frame);
+void rollback_log_external(const char* fmt, ...);
+extern "C" void rollback_crash_log_external(const char* fmt, ...);
+extern "C" int rollback_crash_log_is_active(void);
+extern "C" std::uint32_t rollback_netplay_get_battle_frame(void);
+extern "C" std::uint32_t rollback_netplay_get_host_frame(void);
 
 extern "C" void rollback_netplay_capture_game_pads(void* pads, std::size_t pad_count, std::size_t pad_stride);
 extern "C" void rollback_netplay_capture_game_controllers(void* controllers, std::size_t controller_count, std::size_t controller_stride);

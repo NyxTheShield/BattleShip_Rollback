@@ -124,10 +124,20 @@ static LONG CALLBACK portWindowsVectoredHandler(EXCEPTION_POINTERS* info)
 	portResolveSymbol(addr, sym, sizeof(sym));
 	port_log("\n*** VECTORED EXCEPTION (first-chance) tid=%lu code=0x%08X addr=%p %s ***\n",
 	         GetCurrentThreadId(), (unsigned)code, addr, sym[0] ? sym : "(no sym)");
+	rollback_log_external("SSB64 rollback native exception: first-chance tid=%lu code=0x%08X addr=%p %s\n",
+	             GetCurrentThreadId(), (unsigned)code, addr, sym[0] ? sym : "(no sym)");
+	rollback_crash_log_external("SSB64 rollback native exception: first-chance tid=%lu code=0x%08X addr=%p %s\n",
+	             GetCurrentThreadId(), (unsigned)code, addr, sym[0] ? sym : "(no sym)");
 	if (code == EXCEPTION_ACCESS_VIOLATION && info->ExceptionRecord->NumberParameters >= 2) {
 		const char* op = info->ExceptionRecord->ExceptionInformation[0] == 0 ? "read" :
 		                 info->ExceptionRecord->ExceptionInformation[0] == 1 ? "write" : "execute";
 		port_log("    AV: %s at %p\n", op, (void*)info->ExceptionRecord->ExceptionInformation[1]);
+		rollback_log_external("SSB64 rollback native exception: AV %s at %p\n",
+		             op,
+		             (void*)info->ExceptionRecord->ExceptionInformation[1]);
+		rollback_crash_log_external("SSB64 rollback native exception: AV %s at %p\n",
+		             op,
+		             (void*)info->ExceptionRecord->ExceptionInformation[1]);
 	}
 
 	void* frames[32];
@@ -165,11 +175,27 @@ static LONG WINAPI portWindowsCrashFilter(EXCEPTION_POINTERS* info)
 	port_log("  address  = %p\n", addr);
 	port_log("  module   = %s (base=%p, rva=0x%llx)\n",
 	         modname[0] ? modname : "(unknown)", (void*)base, (unsigned long long)rva);
+	rollback_log_external("SSB64 rollback native exception: UNHANDLED code=0x%08X addr=%p module=%s rva=0x%llx\n",
+	             (unsigned)er->ExceptionCode,
+	             addr,
+	             modname[0] ? modname : "(unknown)",
+	             (unsigned long long)rva);
+	rollback_crash_log_external("SSB64 rollback native exception: UNHANDLED code=0x%08X addr=%p module=%s rva=0x%llx\n",
+	             (unsigned)er->ExceptionCode,
+	             addr,
+	             modname[0] ? modname : "(unknown)",
+	             (unsigned long long)rva);
 	if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2) {
 		const char* op = er->ExceptionInformation[0] == 0 ? "read" :
 		                 er->ExceptionInformation[0] == 1 ? "write" :
 		                 er->ExceptionInformation[0] == 8 ? "execute" : "?";
 		port_log("  AV: %s at %p\n", op, (void*)er->ExceptionInformation[1]);
+		rollback_log_external("SSB64 rollback native exception: UNHANDLED AV %s at %p\n",
+		             op,
+		             (void*)er->ExceptionInformation[1]);
+		rollback_crash_log_external("SSB64 rollback native exception: UNHANDLED AV %s at %p\n",
+		             op,
+		             (void*)er->ExceptionInformation[1]);
 	}
 #if defined(_M_X64) || defined(_M_AMD64)
 	const CONTEXT* c = info->ContextRecord;
@@ -418,19 +444,15 @@ int PortIsRunning(void) {
 } // extern "C"
 
 int main(int argc, char* argv[]) {
-	/* Use an absolute path for ssb64.log so it lands in a predictable
-	 * place regardless of how the binary was launched (Finder / open /
-	 * shell from any cwd). SDL_GetPrefPath returns the OS app-data dir
-	 * (~/Library/Application Support/BattleShip/, %APPDATA%\BattleShip\,
-	 * $XDG_DATA_HOME/BattleShip/) and creates it on demand — same dir
-	 * Ship::Context will later use for the user's saves and o2r. */
+	/* Keep crash diagnostics next to the executable so debug.log is easy to
+	 * collect from the same directory as BattleShip.exe. */
 	{
 		std::string logPath;
-		if (char* p = SDL_GetPrefPath(NULL, "BattleShip")) {
-			logPath = std::string(p) + "ssb64.log";
+		if (char* p = SDL_GetBasePath()) {
+			logPath = std::string(p) + "debug.log";
 			SDL_free(p);
 		} else {
-			logPath = "ssb64.log";  // last-resort cwd fallback
+			logPath = "debug.log";  // last-resort cwd fallback
 		}
 		port_log_init(logPath.c_str());
 	}

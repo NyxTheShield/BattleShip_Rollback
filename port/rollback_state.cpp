@@ -1,5 +1,7 @@
 #include "rollback_state.h"
 
+#include "coroutine.h"
+
 #include <stdint.h>
 #include <string.h>
 
@@ -8,12 +10,15 @@
 #endif
 
 extern "C" {
+#include <ef/effect.h>
 #include <ft/fighter.h>
 #include <ft/ftdef.h>
 #include <ft/ftmanager.h>
+#include <gm/gmcamera.h>
 #include <it/item.h>
 #include <it/itdef.h>
 #include <it/itmain.h>
+#include <lb/library.h>
 #include <sc/scmanager.h>
 #include <sc/sctypes.h>
 #include <sys/controller.h>
@@ -27,6 +32,12 @@ extern ControllerInfo sSYControllerDescs[MAXCONTROLLERS];
 extern OSContPad sSYControllerData[MAXCONTROLLERS];
 extern s32 sFTMainHitLogID;
 extern FTHitLog sFTMainHitLogs[10];
+extern GObjThread *sGCThreadHead;
+extern u32 sGCThreadsActive;
+extern u32 sGCStacksActiveNum;
+extern u32 sGCThreadStackSize;
+extern GObjThreadStack *sGCThreadStackHead;
+extern void (*sGCProcessFunction)(GObjProcess*);
 extern GObjProcess *sGCProcessHead;
 extern GObjProcess *sGCProcessQueue[6];
 extern u32 sGCProcessesActive;
@@ -46,9 +57,55 @@ extern SObj *sGCSpriteHead;
 extern u32 sGCSpritesActiveNum;
 extern CObj *sGCCameraHead;
 extern u32 sGCCamerasActiveNum;
+extern GObj *gGCCurrentCommon;
+extern GObj *gGCCurrentCamera;
+extern GObj *gGCCurrentDisplay;
+extern GObjProcess *gGCCurrentProcess;
+extern u32 sGCRunStatus;
+extern GCGfxLink gGCFrameQueueGfxLinks[64];
+extern s32 dGCCurrentStatus;
 extern ITStruct *gITManagerStructsAllocFree;
 extern WPStruct *sWPManagerStructsAllocFree;
 extern u32 sWPManagerGroupID;
+extern GCSetup gPortRollbackGCSetup;
+extern OSId dGCProcessThreadID;
+extern FTStruct *sFTManagerStructsAllocBuf;
+extern FTStruct *sFTManagerStructsAllocFree;
+extern FTParts *sFTManagerPartsAllocBuf;
+extern FTParts *sFTManagerPartsAllocFree;
+extern u32 gPortRollbackFTAllocCount;
+extern size_t gFTManagerFigatreeHeapSize;
+extern ITStruct *gPortRollbackITStructsAllocBuf;
+extern WPStruct *gPortRollbackWPStructsAllocBuf;
+extern EFStruct *gPortRollbackEFStructsAllocBuf;
+extern EFStruct *sEFManagerStructsAllocFree;
+extern s32 sEFManagerStructsFreeNum;
+extern LBParticle *sLBParticleStructsAllocFree;
+extern LBParticle *sLBParticleStructsAllocLinks[16];
+extern LBGenerator *sLBParticleGeneratorsAllocFree;
+extern LBGenerator *sLBParticleGeneratorsQueued;
+extern LBGenerator *sLBParticleGeneratorsLastProcessed;
+extern LBTransform *sLBParticleTransformsAllocFree;
+extern u16 dLBParticleCurrentGeneratorID;
+extern u8 dLBParticleCurrentTransformID;
+extern u16 gLBParticleStructsUsedNum;
+extern u16 gLBParticleGeneratorsUsedNum;
+extern u16 gLBParticleTransformsUsedNum;
+extern u16 D_ovl0_800D644E;
+extern u16 D_ovl0_800D6450;
+extern u16 D_ovl0_800D6452;
+extern LBParticle *gPortRollbackLBParticleStructsAllocBuf[256];
+extern u32 gPortRollbackLBParticleStructsAllocCount;
+extern LBGenerator *gPortRollbackLBParticleGeneratorsAllocBuf[64];
+extern u32 gPortRollbackLBParticleGeneratorsAllocCount;
+extern LBTransform *gPortRollbackLBParticleTransformsAllocBuf[256];
+extern u32 gPortRollbackLBParticleTransformsAllocCount;
+
+extern GObj* gGMCameraGObj;
+extern f32 gGMCameraPauseCameraEyeY;
+extern f32 gGMCameraPauseCameraEyeX;
+extern Mtx44f gGMCameraMatrix;
+extern GMCamera gGMCameraStruct;
 }
 
 namespace {
@@ -62,6 +119,25 @@ constexpr std::size_t kRollbackMaxObjectDObjs = 32;
 constexpr std::size_t kRollbackMaxDObjXObjs = 5;
 constexpr std::size_t kRollbackMaxDObjAObjs = 16;
 constexpr std::size_t kRollbackMaxGObjProcesses = 4;
+constexpr std::size_t kRollbackRawGObjThreadBytes = 1024 * 1024;
+constexpr std::size_t kRollbackRawGObjThreadStackBytes = 8 * 1024 * 1024;
+constexpr std::size_t kRollbackRawGObjProcessBytes = 256 * 1024;
+constexpr std::size_t kRollbackRawGObjBytes = 512 * 1024;
+constexpr std::size_t kRollbackRawXObjBytes = 512 * 1024;
+constexpr std::size_t kRollbackRawAObjBytes = 512 * 1024;
+constexpr std::size_t kRollbackRawMObjBytes = 512 * 1024;
+constexpr std::size_t kRollbackRawDObjBytes = 1024 * 1024;
+constexpr std::size_t kRollbackRawSObjBytes = 512 * 1024;
+constexpr std::size_t kRollbackRawCObjBytes = 64 * 1024;
+constexpr std::size_t kRollbackRawFTStructBytes = 128 * 1024;
+constexpr std::size_t kRollbackRawFTPartsBytes = 256 * 1024;
+constexpr std::size_t kRollbackRawITStructBytes = 512 * 1024;
+constexpr std::size_t kRollbackRawWPStructBytes = 512 * 1024;
+constexpr std::size_t kRollbackRawEFStructBytes = 128 * 1024;
+constexpr std::size_t kRollbackRawFigatreeBytes = 512 * 1024;
+constexpr std::size_t kRollbackMaxLBParticleStructs = 256;
+constexpr std::size_t kRollbackMaxLBParticleGenerators = 64;
+constexpr std::size_t kRollbackMaxLBParticleTransforms = 256;
 constexpr std::uint64_t kRollbackHashOffset = 14695981039346656037ull;
 constexpr std::uint64_t kRollbackHashPrime = 1099511628211ull;
 
@@ -84,7 +160,21 @@ struct RollbackGObjProcessState {
     GObjProcess process_states[kRollbackMaxGObjProcesses];
 };
 
+template <std::size_t Capacity>
+struct RollbackRawBlock {
+    void* address;
+    std::size_t size;
+    unsigned char bytes[Capacity];
+};
+
 struct RollbackAllocatorState {
+    GObjThread* thread_head;
+    std::uint32_t threads_active;
+    std::uint32_t stacks_active;
+    std::uint32_t thread_stack_size;
+    GObjThreadStack* thread_stack_head;
+    GObjThreadStack thread_stack_head_state;
+    void (*process_function)(GObjProcess*);
     GObjProcess* process_head;
     GObjProcess* process_queue[6];
     std::uint32_t processes_active;
@@ -106,8 +196,34 @@ struct RollbackAllocatorState {
     std::uint32_t sprites_active;
     CObj* camera_head;
     std::uint32_t cameras_active;
+    GObj* current_common;
+    GObj* current_camera;
+    GObj* current_display;
+    GObjProcess* current_process;
+    std::uint32_t run_status;
+    GCGfxLink frame_queue_gfx_links[64];
+    std::int32_t current_status;
+    OSId process_thread_id;
+    FTStruct* fighter_structs_alloc_free;
+    FTParts* fighter_parts_alloc_free;
     ITStruct* item_structs_alloc_free;
     WPStruct* weapon_structs_alloc_free;
+    EFStruct* effect_structs_alloc_free;
+    std::int32_t effect_structs_free_num;
+    LBParticle* particle_structs_alloc_free;
+    LBParticle* particle_structs_alloc_links[16];
+    LBGenerator* particle_generators_alloc_free;
+    LBGenerator* particle_generators_queued;
+    LBGenerator* particle_generators_last_processed;
+    LBTransform* particle_transforms_alloc_free;
+    std::uint16_t particle_current_generator_id;
+    std::uint8_t particle_current_transform_id;
+    std::uint16_t particle_structs_used_num;
+    std::uint16_t particle_generators_used_num;
+    std::uint16_t particle_transforms_used_num;
+    std::uint16_t particle_structs_peak_num;
+    std::uint16_t particle_generators_peak_num;
+    std::uint16_t particle_transforms_peak_num;
     std::uint32_t weapon_group_id;
 };
 
@@ -131,6 +247,11 @@ struct RollbackSnapshot {
     sb32 ft_main_is_attack_detect[GMCOMMON_PLAYERS_MAX];
     std::int32_t ft_main_hit_log_id;
     FTHitLog ft_main_hit_logs[10];
+    GObj* gm_camera_gobj;
+    f32 gm_camera_pause_eye_y;
+    f32 gm_camera_pause_eye_x;
+    Mtx44f gm_camera_matrix;
+    GMCamera gm_camera_struct;
 
     std::uint32_t fighter_count;
     GObj* fighter_gobjs[kRollbackMaxFighters];
@@ -161,6 +282,26 @@ struct RollbackSnapshot {
     DObj* weapon_dobjs[kRollbackMaxWeapons][kRollbackMaxObjectDObjs];
     DObj weapon_dobj_states[kRollbackMaxWeapons][kRollbackMaxObjectDObjs];
     RollbackDObjExtraState weapon_dobj_extra_states[kRollbackMaxWeapons][kRollbackMaxObjectDObjs];
+
+    RollbackRawBlock<kRollbackRawGObjThreadBytes> raw_gobj_threads;
+    RollbackRawBlock<kRollbackRawGObjThreadStackBytes> raw_gobj_thread_stacks;
+    RollbackRawBlock<kRollbackRawGObjProcessBytes> raw_gobj_processes;
+    RollbackRawBlock<kRollbackRawGObjBytes> raw_gobjs;
+    RollbackRawBlock<kRollbackRawXObjBytes> raw_xobjs;
+    RollbackRawBlock<kRollbackRawAObjBytes> raw_aobjs;
+    RollbackRawBlock<kRollbackRawMObjBytes> raw_mobjs;
+    RollbackRawBlock<kRollbackRawDObjBytes> raw_dobjs;
+    RollbackRawBlock<kRollbackRawSObjBytes> raw_sobjs;
+    RollbackRawBlock<kRollbackRawCObjBytes> raw_cobjs;
+    RollbackRawBlock<kRollbackRawFTStructBytes> raw_ft_structs;
+    RollbackRawBlock<kRollbackRawFTPartsBytes> raw_ft_parts;
+    RollbackRawBlock<kRollbackRawITStructBytes> raw_it_structs;
+    RollbackRawBlock<kRollbackRawWPStructBytes> raw_wp_structs;
+    RollbackRawBlock<kRollbackRawEFStructBytes> raw_ef_structs;
+    RollbackRawBlock<kRollbackRawFigatreeBytes> raw_figatrees[kRollbackMaxFighters];
+    RollbackRawBlock<sizeof(LBParticle)> raw_lb_particles[kRollbackMaxLBParticleStructs];
+    RollbackRawBlock<sizeof(LBGenerator)> raw_lb_generators[kRollbackMaxLBParticleGenerators];
+    RollbackRawBlock<sizeof(LBTransform)> raw_lb_transforms[kRollbackMaxLBParticleTransforms];
 };
 
 namespace {
@@ -281,6 +422,17 @@ bool rollback_restore_gobjs(GObj* const (&gobjs)[MaxObjects], GObj const (&gobj_
 
 void rollback_capture_allocator_state(RollbackAllocatorState* state)
 {
+    state->thread_head = sGCThreadHead;
+    state->threads_active = sGCThreadsActive;
+    state->stacks_active = sGCStacksActiveNum;
+    state->thread_stack_size = sGCThreadStackSize;
+    state->thread_stack_head = sGCThreadStackHead;
+    if (sGCThreadStackHead != nullptr) {
+        state->thread_stack_head_state = *sGCThreadStackHead;
+    } else {
+        memset(&state->thread_stack_head_state, 0, sizeof(state->thread_stack_head_state));
+    }
+    state->process_function = sGCProcessFunction;
     state->process_head = sGCProcessHead;
     memcpy(state->process_queue, sGCProcessQueue, sizeof(state->process_queue));
     state->processes_active = sGCProcessesActive;
@@ -302,13 +454,48 @@ void rollback_capture_allocator_state(RollbackAllocatorState* state)
     state->sprites_active = sGCSpritesActiveNum;
     state->camera_head = sGCCameraHead;
     state->cameras_active = sGCCamerasActiveNum;
+    state->current_common = gGCCurrentCommon;
+    state->current_camera = gGCCurrentCamera;
+    state->current_display = gGCCurrentDisplay;
+    state->current_process = gGCCurrentProcess;
+    state->run_status = sGCRunStatus;
+    memcpy(state->frame_queue_gfx_links, gGCFrameQueueGfxLinks, sizeof(state->frame_queue_gfx_links));
+    state->current_status = dGCCurrentStatus;
+    state->process_thread_id = dGCProcessThreadID;
+    state->fighter_structs_alloc_free = sFTManagerStructsAllocFree;
+    state->fighter_parts_alloc_free = sFTManagerPartsAllocFree;
     state->item_structs_alloc_free = gITManagerStructsAllocFree;
     state->weapon_structs_alloc_free = sWPManagerStructsAllocFree;
+    state->effect_structs_alloc_free = sEFManagerStructsAllocFree;
+    state->effect_structs_free_num = sEFManagerStructsFreeNum;
+    state->particle_structs_alloc_free = sLBParticleStructsAllocFree;
+    memcpy(state->particle_structs_alloc_links, sLBParticleStructsAllocLinks, sizeof(state->particle_structs_alloc_links));
+    state->particle_generators_alloc_free = sLBParticleGeneratorsAllocFree;
+    state->particle_generators_queued = sLBParticleGeneratorsQueued;
+    state->particle_generators_last_processed = sLBParticleGeneratorsLastProcessed;
+    state->particle_transforms_alloc_free = sLBParticleTransformsAllocFree;
+    state->particle_current_generator_id = dLBParticleCurrentGeneratorID;
+    state->particle_current_transform_id = dLBParticleCurrentTransformID;
+    state->particle_structs_used_num = gLBParticleStructsUsedNum;
+    state->particle_generators_used_num = gLBParticleGeneratorsUsedNum;
+    state->particle_transforms_used_num = gLBParticleTransformsUsedNum;
+    state->particle_structs_peak_num = D_ovl0_800D644E;
+    state->particle_generators_peak_num = D_ovl0_800D6450;
+    state->particle_transforms_peak_num = D_ovl0_800D6452;
     state->weapon_group_id = sWPManagerGroupID;
 }
 
 void rollback_restore_allocator_state(const RollbackAllocatorState* state)
 {
+    sGCThreadHead = state->thread_head;
+    sGCThreadsActive = state->threads_active;
+    sGCStacksActiveNum = state->stacks_active;
+    sGCThreadStackSize = state->thread_stack_size;
+    sGCThreadStackHead = state->thread_stack_head;
+    if (sGCThreadStackHead != nullptr) {
+        *sGCThreadStackHead = state->thread_stack_head_state;
+    }
+    sGCProcessFunction = state->process_function;
     sGCProcessHead = state->process_head;
     memcpy(sGCProcessQueue, state->process_queue, sizeof(state->process_queue));
     sGCProcessesActive = state->processes_active;
@@ -330,9 +517,71 @@ void rollback_restore_allocator_state(const RollbackAllocatorState* state)
     sGCSpritesActiveNum = state->sprites_active;
     sGCCameraHead = state->camera_head;
     sGCCamerasActiveNum = state->cameras_active;
+    gGCCurrentCommon = state->current_common;
+    gGCCurrentCamera = state->current_camera;
+    gGCCurrentDisplay = state->current_display;
+    gGCCurrentProcess = state->current_process;
+    sGCRunStatus = state->run_status;
+    memcpy(gGCFrameQueueGfxLinks, state->frame_queue_gfx_links, sizeof(state->frame_queue_gfx_links));
+    dGCCurrentStatus = state->current_status;
+    dGCProcessThreadID = state->process_thread_id;
+    sFTManagerStructsAllocFree = state->fighter_structs_alloc_free;
+    sFTManagerPartsAllocFree = state->fighter_parts_alloc_free;
     gITManagerStructsAllocFree = state->item_structs_alloc_free;
     sWPManagerStructsAllocFree = state->weapon_structs_alloc_free;
+    sEFManagerStructsAllocFree = state->effect_structs_alloc_free;
+    sEFManagerStructsFreeNum = state->effect_structs_free_num;
+    sLBParticleStructsAllocFree = state->particle_structs_alloc_free;
+    memcpy(sLBParticleStructsAllocLinks, state->particle_structs_alloc_links, sizeof(state->particle_structs_alloc_links));
+    sLBParticleGeneratorsAllocFree = state->particle_generators_alloc_free;
+    sLBParticleGeneratorsQueued = state->particle_generators_queued;
+    sLBParticleGeneratorsLastProcessed = state->particle_generators_last_processed;
+    sLBParticleTransformsAllocFree = state->particle_transforms_alloc_free;
+    dLBParticleCurrentGeneratorID = state->particle_current_generator_id;
+    dLBParticleCurrentTransformID = state->particle_current_transform_id;
+    gLBParticleStructsUsedNum = state->particle_structs_used_num;
+    gLBParticleGeneratorsUsedNum = state->particle_generators_used_num;
+    gLBParticleTransformsUsedNum = state->particle_transforms_used_num;
+    D_ovl0_800D644E = state->particle_structs_peak_num;
+    D_ovl0_800D6450 = state->particle_generators_peak_num;
+    D_ovl0_800D6452 = state->particle_transforms_peak_num;
     sWPManagerGroupID = state->weapon_group_id;
+}
+
+void rollback_destroy_gobj_thread_coroutines()
+{
+#ifdef PORT
+    if (gPortRollbackGCSetup.gobjthreads == nullptr) {
+        return;
+    }
+
+    for (std::uint32_t thread_index = 0; thread_index < gPortRollbackGCSetup.gobjthreads_num; thread_index++) {
+        OSThread* thread = &gPortRollbackGCSetup.gobjthreads[thread_index].thread;
+
+        if (thread->port_coroutine != nullptr) {
+            port_coroutine_destroy(static_cast<PortCoroutine*>(thread->port_coroutine));
+            thread->port_coroutine = nullptr;
+        }
+    }
+#endif
+}
+
+void rollback_clear_restored_gobj_thread_coroutines()
+{
+#ifdef PORT
+    if (gPortRollbackGCSetup.gobjthreads == nullptr) {
+        return;
+    }
+
+    for (std::uint32_t thread_index = 0; thread_index < gPortRollbackGCSetup.gobjthreads_num; thread_index++) {
+        OSThread* thread = &gPortRollbackGCSetup.gobjthreads[thread_index].thread;
+
+        thread->port_coroutine = nullptr;
+        if (thread->port_entry != nullptr) {
+            thread->state = OS_STATE_STOPPED;
+        }
+    }
+#endif
 }
 
 void rollback_capture_gobj_processes(GObj* gobj, RollbackGObjProcessState* process_state)
@@ -644,6 +893,140 @@ std::uint64_t rollback_fnv1a(const void* data, std::size_t size, std::uint64_t h
     return hash;
 }
 
+template <std::size_t Capacity>
+bool rollback_capture_raw_block(RollbackRawBlock<Capacity>* block, void* address, std::size_t size)
+{
+    block->address = nullptr;
+    block->size = 0;
+
+    if (address == nullptr || size == 0) {
+        return true;
+    }
+    if (size > Capacity) {
+        return false;
+    }
+
+    block->address = address;
+    block->size = size;
+    memcpy(block->bytes, address, size);
+    return true;
+}
+
+template <std::size_t Capacity>
+bool rollback_restore_raw_block(const RollbackRawBlock<Capacity>* block)
+{
+    if (block->size > Capacity) {
+        return false;
+    }
+    if (block->address == nullptr || block->size == 0) {
+        return true;
+    }
+
+    memcpy(block->address, block->bytes, block->size);
+    return true;
+}
+
+bool rollback_capture_raw_pools(RollbackSnapshot* snapshot)
+{
+    const std::size_t thread_stack_stride = sGCThreadStackSize + offsetof(GObjStack, stack);
+
+    if (!rollback_capture_raw_block(&snapshot->raw_gobj_threads, gPortRollbackGCSetup.gobjthreads, sizeof(GObjThread) * gPortRollbackGCSetup.gobjthreads_num) ||
+        !rollback_capture_raw_block(&snapshot->raw_gobj_thread_stacks, gPortRollbackGCSetup.gobjthreadstacks, thread_stack_stride * gPortRollbackGCSetup.gobjthreadstacks_num) ||
+        !rollback_capture_raw_block(&snapshot->raw_gobj_processes, gPortRollbackGCSetup.gobjprocs, sizeof(GObjProcess) * gPortRollbackGCSetup.gobjprocs_num) ||
+        !rollback_capture_raw_block(&snapshot->raw_gobjs, gPortRollbackGCSetup.gobjs, gPortRollbackGCSetup.gobj_size * gPortRollbackGCSetup.gobjs_num) ||
+        !rollback_capture_raw_block(&snapshot->raw_xobjs, gPortRollbackGCSetup.xobjs, sizeof(XObj) * gPortRollbackGCSetup.xobjs_num) ||
+        !rollback_capture_raw_block(&snapshot->raw_aobjs, gPortRollbackGCSetup.aobjs, sizeof(AObj) * gPortRollbackGCSetup.aobjs_num) ||
+        !rollback_capture_raw_block(&snapshot->raw_mobjs, gPortRollbackGCSetup.mobjs, sizeof(MObj) * gPortRollbackGCSetup.mobjs_num) ||
+        !rollback_capture_raw_block(&snapshot->raw_dobjs, gPortRollbackGCSetup.dobjs, gPortRollbackGCSetup.dobj_size * gPortRollbackGCSetup.dobjs_num) ||
+        !rollback_capture_raw_block(&snapshot->raw_sobjs, gPortRollbackGCSetup.sobjs, gPortRollbackGCSetup.sobj_size * gPortRollbackGCSetup.sobjs_num) ||
+        !rollback_capture_raw_block(&snapshot->raw_cobjs, gPortRollbackGCSetup.cameras, gPortRollbackGCSetup.cobj_size * gPortRollbackGCSetup.cobjs_num) ||
+        !rollback_capture_raw_block(&snapshot->raw_ft_structs, sFTManagerStructsAllocBuf, sizeof(FTStruct) * gPortRollbackFTAllocCount) ||
+        !rollback_capture_raw_block(&snapshot->raw_ft_parts, sFTManagerPartsAllocBuf, sizeof(FTParts) * gPortRollbackFTAllocCount * FTPARTS_JOINT_NUM_MAX) ||
+        !rollback_capture_raw_block(&snapshot->raw_it_structs, gPortRollbackITStructsAllocBuf, sizeof(ITStruct) * ITEM_ALLOC_MAX) ||
+        !rollback_capture_raw_block(&snapshot->raw_wp_structs, gPortRollbackWPStructsAllocBuf, sizeof(WPStruct) * WEAPON_ALLOC_MAX) ||
+        !rollback_capture_raw_block(&snapshot->raw_ef_structs, gPortRollbackEFStructsAllocBuf, sizeof(EFStruct) * EFFECT_ALLOC_NUM)) {
+        return false;
+    }
+
+    for (std::uint32_t fighter_index = 0; fighter_index < snapshot->fighter_count && fighter_index < kRollbackMaxFighters; fighter_index++) {
+        FTStruct* fighter = snapshot->fighter_gobjs[fighter_index] != nullptr ? ftGetStruct(snapshot->fighter_gobjs[fighter_index]) : nullptr;
+        if (!rollback_capture_raw_block(
+                &snapshot->raw_figatrees[fighter_index],
+                (fighter != nullptr) ? fighter->figatree_heap : nullptr,
+                (fighter != nullptr && fighter->figatree_heap != nullptr) ? gFTManagerFigatreeHeapSize : 0)) {
+            return false;
+        }
+    }
+    if (gPortRollbackLBParticleStructsAllocCount > kRollbackMaxLBParticleStructs ||
+        gPortRollbackLBParticleGeneratorsAllocCount > kRollbackMaxLBParticleGenerators ||
+        gPortRollbackLBParticleTransformsAllocCount > kRollbackMaxLBParticleTransforms) {
+        return false;
+    }
+    for (std::uint32_t particle_index = 0; particle_index < gPortRollbackLBParticleStructsAllocCount && particle_index < kRollbackMaxLBParticleStructs; particle_index++) {
+        if (!rollback_capture_raw_block(&snapshot->raw_lb_particles[particle_index], gPortRollbackLBParticleStructsAllocBuf[particle_index], sizeof(LBParticle))) {
+            return false;
+        }
+    }
+    for (std::uint32_t generator_index = 0; generator_index < gPortRollbackLBParticleGeneratorsAllocCount && generator_index < kRollbackMaxLBParticleGenerators; generator_index++) {
+        if (!rollback_capture_raw_block(&snapshot->raw_lb_generators[generator_index], gPortRollbackLBParticleGeneratorsAllocBuf[generator_index], sizeof(LBGenerator))) {
+            return false;
+        }
+    }
+    for (std::uint32_t transform_index = 0; transform_index < gPortRollbackLBParticleTransformsAllocCount && transform_index < kRollbackMaxLBParticleTransforms; transform_index++) {
+        if (!rollback_capture_raw_block(&snapshot->raw_lb_transforms[transform_index], gPortRollbackLBParticleTransformsAllocBuf[transform_index], sizeof(LBTransform))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool rollback_restore_raw_pools(const RollbackSnapshot* snapshot)
+{
+    rollback_destroy_gobj_thread_coroutines();
+
+    if (!rollback_restore_raw_block(&snapshot->raw_gobj_threads) ||
+        !rollback_restore_raw_block(&snapshot->raw_gobj_thread_stacks) ||
+        !rollback_restore_raw_block(&snapshot->raw_gobj_processes) ||
+        !rollback_restore_raw_block(&snapshot->raw_gobjs) ||
+        !rollback_restore_raw_block(&snapshot->raw_xobjs) ||
+        !rollback_restore_raw_block(&snapshot->raw_aobjs) ||
+        !rollback_restore_raw_block(&snapshot->raw_mobjs) ||
+        !rollback_restore_raw_block(&snapshot->raw_dobjs) ||
+        !rollback_restore_raw_block(&snapshot->raw_sobjs) ||
+        !rollback_restore_raw_block(&snapshot->raw_cobjs) ||
+        !rollback_restore_raw_block(&snapshot->raw_ft_structs) ||
+        !rollback_restore_raw_block(&snapshot->raw_ft_parts) ||
+        !rollback_restore_raw_block(&snapshot->raw_it_structs) ||
+        !rollback_restore_raw_block(&snapshot->raw_wp_structs) ||
+        !rollback_restore_raw_block(&snapshot->raw_ef_structs)) {
+        return false;
+    }
+
+    rollback_clear_restored_gobj_thread_coroutines();
+
+    for (std::uint32_t fighter_index = 0; fighter_index < kRollbackMaxFighters; fighter_index++) {
+        if (!rollback_restore_raw_block(&snapshot->raw_figatrees[fighter_index])) {
+            return false;
+        }
+    }
+    for (std::uint32_t particle_index = 0; particle_index < kRollbackMaxLBParticleStructs; particle_index++) {
+        if (!rollback_restore_raw_block(&snapshot->raw_lb_particles[particle_index])) {
+            return false;
+        }
+    }
+    for (std::uint32_t generator_index = 0; generator_index < kRollbackMaxLBParticleGenerators; generator_index++) {
+        if (!rollback_restore_raw_block(&snapshot->raw_lb_generators[generator_index])) {
+            return false;
+        }
+    }
+    for (std::uint32_t transform_index = 0; transform_index < kRollbackMaxLBParticleTransforms; transform_index++) {
+        if (!rollback_restore_raw_block(&snapshot->raw_lb_transforms[transform_index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 void rollback_init()
@@ -690,6 +1073,11 @@ bool rollback_save_state(std::uint32_t frame, RollbackSnapshot* snapshot)
     memcpy(snapshot->ft_main_is_attack_detect, gFTMainIsAttackDetect, sizeof(snapshot->ft_main_is_attack_detect));
     snapshot->ft_main_hit_log_id = sFTMainHitLogID;
     memcpy(snapshot->ft_main_hit_logs, sFTMainHitLogs, sizeof(snapshot->ft_main_hit_logs));
+    snapshot->gm_camera_gobj = gGMCameraGObj;
+    snapshot->gm_camera_pause_eye_y = gGMCameraPauseCameraEyeY;
+    snapshot->gm_camera_pause_eye_x = gGMCameraPauseCameraEyeX;
+    memcpy(snapshot->gm_camera_matrix, gGMCameraMatrix, sizeof(snapshot->gm_camera_matrix));
+    snapshot->gm_camera_struct = gGMCameraStruct;
 
     snapshot->fighter_count = rollback_capture_objects(
         nGCCommonLinkIDFighter,
@@ -721,6 +1109,9 @@ bool rollback_save_state(std::uint32_t frame, RollbackSnapshot* snapshot)
     }
     rollback_capture_object_dobj_trees(snapshot->item_gobjs, snapshot->item_count, snapshot->item_dobj_counts, snapshot->item_dobjs, snapshot->item_dobj_states, snapshot->item_dobj_extra_states);
     rollback_capture_object_dobj_trees(snapshot->weapon_gobjs, snapshot->weapon_count, snapshot->weapon_dobj_counts, snapshot->weapon_dobjs, snapshot->weapon_dobj_states, snapshot->weapon_dobj_extra_states);
+    if (!rollback_capture_raw_pools(snapshot)) {
+        return false;
+    }
 
     return rollback_validate_snapshot(snapshot);
 }
@@ -731,6 +1122,9 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
         return false;
     }
 
+    if (!rollback_restore_raw_pools(snapshot)) {
+        return false;
+    }
     rollback_restore_allocator_state(&snapshot->allocators);
     rollback_prune_extra_objects(nGCCommonLinkIDWeapon, snapshot->weapon_gobjs, snapshot->weapon_count, wpMainDestroyWeapon);
     rollback_prune_extra_objects(nGCCommonLinkIDItem, snapshot->item_gobjs, snapshot->item_count, itMainDestroyItem);
@@ -757,6 +1151,11 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
     memcpy(gFTMainIsAttackDetect, snapshot->ft_main_is_attack_detect, sizeof(snapshot->ft_main_is_attack_detect));
     sFTMainHitLogID = snapshot->ft_main_hit_log_id;
     memcpy(sFTMainHitLogs, snapshot->ft_main_hit_logs, sizeof(snapshot->ft_main_hit_logs));
+    gGMCameraGObj = snapshot->gm_camera_gobj;
+    gGMCameraPauseCameraEyeY = snapshot->gm_camera_pause_eye_y;
+    gGMCameraPauseCameraEyeX = snapshot->gm_camera_pause_eye_x;
+    memcpy(gGMCameraMatrix, snapshot->gm_camera_matrix, sizeof(snapshot->gm_camera_matrix));
+    gGMCameraStruct = snapshot->gm_camera_struct;
 
     return rollback_restore_gobjs(snapshot->fighter_gobjs, snapshot->fighter_gobj_states, snapshot->fighter_count) &&
            rollback_restore_gobjs(snapshot->item_gobjs, snapshot->item_gobj_states, snapshot->item_count) &&

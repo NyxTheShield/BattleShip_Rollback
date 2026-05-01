@@ -24,6 +24,9 @@ unsigned char port_diag_get_scene_curr(void);
 unsigned char port_diag_get_scene_prev(void);
 const char *port_diag_get_scene_name(unsigned char id);
 int port_log_get_fd(void);
+void rollback_crash_log_external(const char *fmt, ...);
+uint32_t rollback_netplay_get_battle_frame(void);
+uint32_t rollback_netplay_get_host_frame(void);
 }
 
 namespace {
@@ -32,6 +35,14 @@ std::atomic<uint64_t> sYieldCount{0};
 std::atomic<uint64_t> sFrameCount{0};
 std::atomic<int>      sResumeActiveThreadId{-1};
 std::atomic<uint64_t> sResumeStartMs{0};
+std::atomic<int>      sGCPhase{0};
+std::atomic<uintptr_t> sGCGObj{0};
+std::atomic<uint32_t> sGCGObjId{0};
+std::atomic<uint32_t> sGCGObjKind{0};
+std::atomic<uintptr_t> sGCFunc{0};
+std::atomic<uintptr_t> sGCProc{0};
+std::atomic<uint32_t> sGCProcKind{0};
+std::atomic<uint32_t> sGCProcPriority{0};
 std::atomic<bool>     sShutdown{false};
 std::atomic<bool>     sStarted{false};
 std::thread           sWatchdogThread;
@@ -320,6 +331,27 @@ const char *ThreadLabel(int id) {
     }
 }
 
+const char *GCPhaseLabel(int phase) {
+    switch (phase) {
+    case 1: return "gobj-run";
+    case 2: return "gobj-proc";
+    case 3: return "gobj-thread";
+    case 10: return "ft-physics";
+    case 11: return "ft-proc-physics";
+    case 12: return "ft-proc-lag";
+    case 13: return "ft-proc-map";
+    case 14: return "ft-proc-slope";
+    case 15: return "ft-forward-effect";
+    case 16: return "ft-proc-accessory";
+    case 17: return "ft-attack-colls";
+    case 18: return "ft-forward-event";
+    case 19: return "ft-make-effect";
+    case 20: return "ef-make-effect";
+    case 21: return "ef-dust-light";
+    default: return "none";
+    }
+}
+
 void WatchdogLoop() {
     uint64_t last_yield = sYieldCount.load();
     uint64_t last_frame = sFrameCount.load();
@@ -358,12 +390,23 @@ void WatchdogLoop() {
 
             unsigned char scene      = port_diag_get_scene_curr();
             unsigned char scene_prev = port_diag_get_scene_prev();
+            int gc_phase = sGCPhase.load(std::memory_order_relaxed);
+            uintptr_t gc_gobj = sGCGObj.load(std::memory_order_relaxed);
+            uint32_t gc_gobj_id = sGCGObjId.load(std::memory_order_relaxed);
+            uint32_t gc_gobj_kind = sGCGObjKind.load(std::memory_order_relaxed);
+            uintptr_t gc_func = sGCFunc.load(std::memory_order_relaxed);
+            uintptr_t gc_proc = sGCProc.load(std::memory_order_relaxed);
+            uint32_t gc_proc_kind = sGCProcKind.load(std::memory_order_relaxed);
+            uint32_t gc_proc_priority = sGCProcPriority.load(std::memory_order_relaxed);
+            uint32_t rollback_battle_frame = rollback_netplay_get_battle_frame();
+            uint32_t rollback_host_frame = rollback_netplay_get_host_frame();
 
             /* Write via both port_log (persistent) and stderr (terminal). */
             const char *fmt =
                 "SSB64: WATCHDOG HANG since_frame=%llums since_yield=%llums "
                 "active_tid=%d(%s) active_elapsed=%llums "
-                "scene=%u(%s) prev=%u(%s) frame=%llu yield_count=%llu\n";
+                "scene=%u(%s) prev=%u(%s) global_frame=%llu rollback_battle_frame=%u rollback_host_frame=%u yield_count=%llu "
+                "gc_phase=%d(%s) gc_gobj=%p id=%u kind=%u gc_func=%p gc_proc=%p proc_kind=%u proc_pri=%u\n";
 
             port_log(fmt,
                      (unsigned long long)since_frame_ms,
@@ -373,7 +416,28 @@ void WatchdogLoop() {
                      (unsigned)scene, port_diag_get_scene_name(scene),
                      (unsigned)scene_prev, port_diag_get_scene_name(scene_prev),
                      (unsigned long long)fc,
-                     (unsigned long long)yc);
+                     (unsigned)rollback_battle_frame,
+                     (unsigned)rollback_host_frame,
+                     (unsigned long long)yc,
+                     gc_phase, GCPhaseLabel(gc_phase),
+                     (void*)gc_gobj, (unsigned)gc_gobj_id, (unsigned)gc_gobj_kind,
+                     (void*)gc_func, (void*)gc_proc,
+                     (unsigned)gc_proc_kind, (unsigned)gc_proc_priority);
+            rollback_crash_log_external(fmt,
+                     (unsigned long long)since_frame_ms,
+                     (unsigned long long)since_yield_ms,
+                     active_id, ThreadLabel(active_id),
+                     (unsigned long long)resume_elapsed_ms,
+                     (unsigned)scene, port_diag_get_scene_name(scene),
+                     (unsigned)scene_prev, port_diag_get_scene_name(scene_prev),
+                     (unsigned long long)fc,
+                     (unsigned)rollback_battle_frame,
+                     (unsigned)rollback_host_frame,
+                     (unsigned long long)yc,
+                     gc_phase, GCPhaseLabel(gc_phase),
+                     (void*)gc_gobj, (unsigned)gc_gobj_id, (unsigned)gc_gobj_kind,
+                     (void*)gc_func, (void*)gc_proc,
+                     (unsigned)gc_proc_kind, (unsigned)gc_proc_priority);
 
             std::fprintf(stderr, fmt,
                          (unsigned long long)since_frame_ms,
@@ -383,7 +447,13 @@ void WatchdogLoop() {
                          (unsigned)scene, port_diag_get_scene_name(scene),
                          (unsigned)scene_prev, port_diag_get_scene_name(scene_prev),
                          (unsigned long long)fc,
-                         (unsigned long long)yc);
+                         (unsigned)rollback_battle_frame,
+                         (unsigned)rollback_host_frame,
+                         (unsigned long long)yc,
+                         gc_phase, GCPhaseLabel(gc_phase),
+                         (void*)gc_gobj, (unsigned)gc_gobj_id, (unsigned)gc_gobj_kind,
+                         (void*)gc_func, (void*)gc_proc,
+                         (unsigned)gc_proc_kind, (unsigned)gc_proc_priority);
             std::fflush(stderr);
 
 #if !defined(_WIN32)
@@ -471,6 +541,25 @@ extern "C" void port_watchdog_note_resume_end(int /*thread_id*/) {
 
 extern "C" void port_watchdog_note_frame_end(void) {
     sFrameCount.fetch_add(1, std::memory_order_relaxed);
+}
+
+extern "C" void port_watchdog_note_gc_context(
+    int phase,
+    const void *gobj,
+    unsigned int gobj_id,
+    unsigned int gobj_kind,
+    const void *func,
+    const void *proc,
+    unsigned int proc_kind,
+    unsigned int proc_priority) {
+    sGCGObj.store((uintptr_t)gobj, std::memory_order_relaxed);
+    sGCGObjId.store((uint32_t)gobj_id, std::memory_order_relaxed);
+    sGCGObjKind.store((uint32_t)gobj_kind, std::memory_order_relaxed);
+    sGCFunc.store((uintptr_t)func, std::memory_order_relaxed);
+    sGCProc.store((uintptr_t)proc, std::memory_order_relaxed);
+    sGCProcKind.store((uint32_t)proc_kind, std::memory_order_relaxed);
+    sGCProcPriority.store((uint32_t)proc_priority, std::memory_order_relaxed);
+    sGCPhase.store(phase, std::memory_order_relaxed);
 }
 
 #if !defined(_WIN32)
