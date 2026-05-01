@@ -1075,6 +1075,69 @@ void rollback_rebuild_dobj_free_list_excluding_active()
     }
 }
 
+bool rollback_is_efstruct_in_active_gobjs(EFStruct* ef_struct)
+{
+    if (ef_struct == nullptr) {
+        return false;
+    }
+
+    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
+        std::size_t visited = 0;
+
+        for (GObj* active_gobj = gGCCommonLinks[link_id];
+             active_gobj != nullptr && visited < 4096;
+             active_gobj = active_gobj->link_next, visited++) {
+            if (active_gobj->user_data.p == ef_struct) {
+                return true;
+            }
+            if (active_gobj->link_next == active_gobj) {
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+void rollback_rebuild_efstruct_free_list_excluding_active()
+{
+    EFStruct* ef_pool = gPortRollbackEFStructsAllocBuf;
+
+    if (ef_pool == nullptr) {
+        sEFManagerStructsAllocFree = nullptr;
+        sEFManagerStructsFreeNum = 0;
+
+        if (rollback_crash_log_is_active()) {
+            rollback_crash_log_external("SSB64 rollback load: forced empty EFStruct free list reason=invalid-setup-pool pool=%p\n",
+                                        ef_pool);
+        }
+        return;
+    }
+
+    EFStruct* free_head = nullptr;
+    std::uint32_t free_count = 0;
+
+    for (std::size_t ef_index = 0; ef_index < EFFECT_ALLOC_NUM; ef_index++) {
+        EFStruct* ef_struct = &ef_pool[ef_index];
+
+        if (!rollback_is_efstruct_in_active_gobjs(ef_struct)) {
+            ef_struct->next = free_head;
+            free_head = ef_struct;
+            free_count++;
+        }
+    }
+
+    sEFManagerStructsAllocFree = free_head;
+    sEFManagerStructsFreeNum = static_cast<s32>(free_count);
+
+    if (rollback_crash_log_is_active()) {
+        rollback_crash_log_external("SSB64 rollback load: rebuilt EFStruct free list active=%u free=%u total=%u head=%p\n",
+                                    static_cast<unsigned>(EFFECT_ALLOC_NUM - free_count),
+                                    free_count,
+                                    static_cast<unsigned>(EFFECT_ALLOC_NUM),
+                                    sEFManagerStructsAllocFree);
+    }
+}
+
 void rollback_sanitize_active_gobj_lists()
 {
     for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
@@ -1829,6 +1892,7 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
         rollback_sanitize_active_gobj_lists();
         rollback_rebuild_common_free_list_excluding_active();
         rollback_rebuild_dobj_free_list_excluding_active();
+        rollback_rebuild_efstruct_free_list_excluding_active();
         rollback_log_weapon_snapshot("load-after-sanitize", snapshot->frame_number, snapshot->weapon_gobjs, snapshot->weapon_count);
         rollback_log_weapon_active_chain("load-after-sanitize", snapshot->frame_number);
         rollback_rebuild_process_priority_queues();
