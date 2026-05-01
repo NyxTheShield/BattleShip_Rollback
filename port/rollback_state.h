@@ -8,6 +8,7 @@ struct RollbackSnapshot;
 struct RollbackStateHashParts {
     uint64_t state;
     uint64_t battle;
+    uint64_t battle_no_rng;
     uint64_t stage;
     uint64_t fighters[4];
     uint32_t fighter_count;

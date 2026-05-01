@@ -2805,6 +2805,8 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
     }
 
     out_parts->battle = rollback_fnv1a(&battle_hash, sizeof(battle_hash), kRollbackHashOffset);
+    battle_hash.random_seed = 0;
+    out_parts->battle_no_rng = rollback_fnv1a(&battle_hash, sizeof(battle_hash), kRollbackHashOffset);
     HashStageHazardState stage_hash{};
     stage_hash.pupupu_whispy_status = snapshot.ground_common_struct.pupupu.whispy_status;
     stage_hash.pupupu_whispy_wind_wait = snapshot.ground_common_struct.pupupu.whispy_wind_wait;
