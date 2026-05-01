@@ -97,6 +97,9 @@ struct RollbackNetplayState {
     std::vector<RollbackReplayFrame> playback_frames;
     int test_delay_frames;
     std::size_t test_delay_controller;
+    RollbackSnapshot* resim_recovery_snapshot;
+    bool resim_recovery_valid;
+    std::uint32_t resim_recovery_frame;
     RollbackFrameSlot frames[kRollbackInputHistorySize];
 };
 
@@ -462,6 +465,37 @@ bool rollback_slot_matches_frame(const RollbackFrameSlot& slot, std::uint32_t fr
     return slot.has_input && slot.input.frame == frame;
 }
 
+bool rollback_recover_resim_target(std::uint32_t target_frame, const char* reason)
+{
+    if (sRollbackNetplay.resim_recovery_snapshot != nullptr &&
+        sRollbackNetplay.resim_recovery_valid &&
+        sRollbackNetplay.resim_recovery_frame == target_frame) {
+        const bool recovered = rollback_load_state(sRollbackNetplay.resim_recovery_snapshot);
+        rollback_log("SSB64 rollback resim: recover current target reason=%s frame=%u ok=%d\n",
+                     reason,
+                     target_frame,
+                     recovered ? 1 : 0);
+        return recovered;
+    }
+
+    RollbackFrameSlot& target_slot = rollback_slot_for_frame(target_frame);
+    if (rollback_slot_matches_frame(target_slot, target_frame) &&
+        target_slot.has_snapshot &&
+        target_slot.snapshot != nullptr) {
+        const bool recovered = rollback_load_state(target_slot.snapshot);
+        rollback_log("SSB64 rollback resim: recover ring target reason=%s frame=%u ok=%d\n",
+                     reason,
+                     target_frame,
+                     recovered ? 1 : 0);
+        return recovered;
+    }
+
+    rollback_log("SSB64 rollback resim: no target snapshot reason=%s frame=%u\n",
+                 reason,
+                 target_frame);
+    return false;
+}
+
 void rollback_clear_frame_slots()
 {
     for (RollbackFrameSlot& frame_slot : sRollbackNetplay.frames) {
@@ -558,6 +592,8 @@ void rollback_reset_session_modes()
     sRollbackNetplay.playback_frames.clear();
     sRollbackNetplay.active_replay_path.clear();
     sRollbackNetplay.last_recorded_frame = UINT32_MAX;
+    sRollbackNetplay.resim_recovery_valid = false;
+    sRollbackNetplay.resim_recovery_frame = 0;
 }
 
 bool rollback_write_replay_frame(const RollbackInputFrame& input, const RollbackStateHashParts& hash, const RollbackStateTrace& trace)
@@ -743,7 +779,6 @@ bool rollback_start_resim_test(std::uint32_t target_frame)
 
     const std::uint32_t start_frame = target_frame - sRollbackNetplay.resim_test_window;
     RollbackFrameSlot& start_slot = rollback_slot_for_frame(start_frame);
-    RollbackFrameSlot& target_slot = rollback_slot_for_frame(target_frame);
 
     if (!rollback_slot_matches_frame(start_slot, start_frame) || !start_slot.has_snapshot || start_slot.snapshot == nullptr) {
         rollback_log("SSB64 rollback resim: missing snapshot for start=%u target=%u window=%u\n",
@@ -755,19 +790,19 @@ bool rollback_start_resim_test(std::uint32_t target_frame)
         return false;
     }
 
+    sRollbackNetplay.resim_recovery_valid =
+        (sRollbackNetplay.resim_recovery_snapshot != nullptr &&
+         rollback_save_state(target_frame, sRollbackNetplay.resim_recovery_snapshot));
+    sRollbackNetplay.resim_recovery_frame = target_frame;
+    rollback_log("SSB64 rollback resim: captured recovery target frame=%u ok=%d\n",
+                 target_frame,
+                 sRollbackNetplay.resim_recovery_valid ? 1 : 0);
+
     if (!rollback_load_state(start_slot.snapshot)) {
         rollback_log("SSB64 rollback resim: failed to load snapshot start=%u target=%u\n",
                      start_frame,
                      target_frame);
-        if (rollback_slot_matches_frame(target_slot, target_frame) && target_slot.has_snapshot && target_slot.snapshot != nullptr) {
-            const bool recovered_target = rollback_load_state(target_slot.snapshot);
-            rollback_log("SSB64 rollback resim: recovered target snapshot frame=%u ok=%d\n",
-                         target_frame,
-                         recovered_target ? 1 : 0);
-        } else {
-            rollback_log("SSB64 rollback resim: no target snapshot available for recovery frame=%u\n",
-                         target_frame);
-        }
+        rollback_recover_resim_target(target_frame, "load-start-fail");
         sRollbackNetplay.resim_test_completed = true;
         sRollbackNetplay.resim_test_failures++;
         return false;
@@ -808,15 +843,7 @@ bool rollback_start_resim_test(std::uint32_t target_frame)
         rollback_log("SSB64 rollback resim: aborting bad start snapshot start=%u target=%u; refusing to simulate corrupted rollback state\n",
                      start_frame,
                      target_frame);
-        if (rollback_slot_matches_frame(target_slot, target_frame) && target_slot.has_snapshot && target_slot.snapshot != nullptr) {
-            const bool recovered_target = rollback_load_state(target_slot.snapshot);
-            rollback_log("SSB64 rollback resim: recovered target snapshot after bad start frame=%u ok=%d\n",
-                         target_frame,
-                         recovered_target ? 1 : 0);
-        } else {
-            rollback_log("SSB64 rollback resim: no target snapshot available after bad start frame=%u\n",
-                         target_frame);
-        }
+        rollback_recover_resim_target(target_frame, "bad-start");
         sRollbackNetplay.resim_test_completed = true;
         sRollbackNetplay.resim_test_failures++;
         return false;
@@ -994,6 +1021,12 @@ void rollback_netplay_init()
     sRollbackNetplay.playback_hash_mismatches = 0;
     sRollbackNetplay.playback_rng_only_mismatches = 0;
     sRollbackNetplay.playback_hash_matches = 0;
+    sRollbackNetplay.resim_recovery_snapshot = rollback_create_snapshot();
+    sRollbackNetplay.resim_recovery_valid = false;
+    sRollbackNetplay.resim_recovery_frame = 0;
+    if (sRollbackNetplay.resim_recovery_snapshot == nullptr) {
+        sRollbackNetplay.allocation_failed = true;
+    }
     rollback_allocate_frame_snapshots();
     RollbackNetplayConfig config = rollback_load_config();
 
@@ -1062,6 +1095,9 @@ void rollback_netplay_shutdown()
 {
     rollback_reset_session_modes();
     rollback_destroy_frame_snapshots();
+    rollback_destroy_snapshot(sRollbackNetplay.resim_recovery_snapshot);
+    sRollbackNetplay.resim_recovery_snapshot = nullptr;
+    sRollbackNetplay.resim_recovery_valid = false;
     sRollbackNetplay.enabled = false;
     sRollbackNetplay.battle_active = false;
     sRollbackNetplay.was_battle_active = false;
@@ -1101,7 +1137,9 @@ void rollback_netplay_begin_frame(std::uint32_t host_frame)
     input_frame.frame = sRollbackNetplay.battle_frame;
     frame_slot.game_input.frame = sRollbackNetplay.battle_frame;
     frame_slot.has_input = true;
-    frame_slot.has_snapshot = false;
+    if (!sRollbackNetplay.resim_test_active) {
+        frame_slot.has_snapshot = false;
+    }
 
 }
 
@@ -1285,14 +1323,16 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
     sRollbackNetplay.host_frame = host_frame;
     RollbackFrameSlot& frame_slot = rollback_slot_for_frame(sRollbackNetplay.battle_frame);
 
-    if (frame_slot.snapshot != nullptr && rollback_save_state(sRollbackNetplay.battle_frame, frame_slot.snapshot)) {
-        frame_slot.has_snapshot = true;
-        sRollbackNetplay.saved_snapshots++;
-    } else {
-        frame_slot.has_snapshot = false;
-        sRollbackNetplay.failed_saves++;
-        if (sRollbackNetplay.failed_saves <= 3) {
-            rollback_log("SSB64 rollback: failed to save battle snapshot for frame %u\n", sRollbackNetplay.battle_frame);
+    if (!sRollbackNetplay.resim_test_active) {
+        if (frame_slot.snapshot != nullptr && rollback_save_state(sRollbackNetplay.battle_frame, frame_slot.snapshot)) {
+            frame_slot.has_snapshot = true;
+            sRollbackNetplay.saved_snapshots++;
+        } else {
+            frame_slot.has_snapshot = false;
+            sRollbackNetplay.failed_saves++;
+            if (sRollbackNetplay.failed_saves <= 3) {
+                rollback_log("SSB64 rollback: failed to save battle snapshot for frame %u\n", sRollbackNetplay.battle_frame);
+            }
         }
     }
 
@@ -1411,6 +1451,8 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                                  sRollbackNetplay.resim_test_target,
                                  static_cast<unsigned long long>(expected_hash.state),
                                  static_cast<unsigned long long>(state_hash.state));
+
+                    rollback_recover_resim_target(sRollbackNetplay.resim_test_target, "fail");
                 }
             }
 
