@@ -3,6 +3,37 @@
 #include <sc/scene.h>
 #include <reloc_data.h>
 
+#ifdef PORT
+extern int rollback_visual_rng_isolated(void);
+
+static f32 efGroundRandFloatVisual(void)
+{
+    s32 seed = syUtilsRandSeed();
+    f32 value = syUtilsRandFloat();
+
+    if (rollback_visual_rng_isolated() != 0)
+    {
+        syUtilsSetRandomSeed(seed);
+    }
+    return value;
+}
+
+static s32 efGroundRandIntRangeVisual(s32 range)
+{
+    s32 seed = syUtilsRandSeed();
+    s32 value = syUtilsRandIntRange(range);
+
+    if (rollback_visual_rng_isolated() != 0)
+    {
+        syUtilsSetRandomSeed(seed);
+    }
+    return value;
+}
+
+#define syUtilsRandFloat efGroundRandFloatVisual
+#define syUtilsRandIntRange efGroundRandIntRangeVisual
+#endif
+
 // // // // // // // // // // // //
 //                               //
 //       EXTERNAL VARIABLES      //

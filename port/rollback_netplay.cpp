@@ -30,6 +30,7 @@ extern "C" {
 int port_diag_is_vs_battle_playable(void);
 void port_diag_reset_rollback_rng(void);
 void port_diag_set_rollback_rng(int seed);
+void port_diag_reset_rollback_stage(void);
 int port_diag_start_rollback_vs_battle(int p1_kind, int p2_kind, int stocks);
 }
 
@@ -66,6 +67,7 @@ struct RollbackNetplayState {
     bool playback_active;
     bool record_header_written;
     std::uint32_t playback_hash_mismatches;
+    std::uint32_t playback_rng_only_mismatches;
     std::uint32_t playback_hash_matches;
     bool resim_test_enabled;
     bool resim_test_active;
@@ -113,7 +115,7 @@ struct RollbackReplayHeader {
 };
 
 constexpr char kRollbackReplayMagic[8] = {'B', 'S', 'R', 'P', 'L', 'Y', '1', '\0'};
-constexpr std::uint32_t kRollbackReplayVersion = 6;
+constexpr std::uint32_t kRollbackReplayVersion = 12;
 constexpr std::uint32_t kRollbackReplayStageDreamLand = 6;
 constexpr std::uint32_t kRollbackDefaultP1Character = 9;
 constexpr std::uint32_t kRollbackDefaultP2Character = 6;
@@ -128,6 +130,15 @@ constexpr std::uint32_t kRollbackHashMismatchLogLimit = 20;
 constexpr std::uint32_t kRollbackPlaybackInputLeadFrames = 0;
 constexpr std::uint32_t kRollbackCrashLogPreTargetFrames = 10;
 constexpr std::uint32_t kRollbackCrashLogPostTargetFrames = 10;
+
+bool rollback_trace_equal_except_rng(const RollbackStateTrace& expected, const RollbackStateTrace& actual)
+{
+    RollbackStateTrace expected_without_rng = expected;
+    RollbackStateTrace actual_without_rng = actual;
+    expected_without_rng.random_seed = 0;
+    actual_without_rng.random_seed = 0;
+    return std::memcmp(&expected_without_rng, &actual_without_rng, sizeof(expected_without_rng)) == 0;
+}
 constexpr std::uint32_t kRollbackCrashLogPreSnapshotFrames = 10;
 
 struct RollbackNetplayConfig {
@@ -464,7 +475,32 @@ void rollback_clear_frame_slots()
     sRollbackNetplay.delayed_input_logs = 0;
     sRollbackNetplay.last_recorded_frame = UINT32_MAX;
     sRollbackNetplay.playback_hash_mismatches = 0;
+    sRollbackNetplay.playback_rng_only_mismatches = 0;
     sRollbackNetplay.playback_hash_matches = 0;
+}
+
+void rollback_log_stage_hazard_state(const char* tag)
+{
+    RollbackStageHazardTrace trace{};
+
+    if (!rollback_trace_stage_hazards(&trace)) {
+        return;
+    }
+    rollback_log("SSB64 rollback stage: %s pupupu ws=%u ww=%u wd=%u lr=%d fb=%u/%u ff=%u/%u eye=%d mouth=%d tex=%d/%d seed=%d\n",
+                 tag,
+                 static_cast<unsigned>(trace.pupupu_whispy_status),
+                 static_cast<unsigned>(trace.pupupu_whispy_wind_wait),
+                 static_cast<unsigned>(trace.pupupu_whispy_wind_duration),
+                 static_cast<int>(trace.pupupu_lr_players),
+                 static_cast<unsigned>(trace.pupupu_flowers_back_status),
+                 static_cast<unsigned>(trace.pupupu_flowers_back_wait),
+                 static_cast<unsigned>(trace.pupupu_flowers_front_status),
+                 static_cast<unsigned>(trace.pupupu_flowers_front_wait),
+                 static_cast<int>(trace.pupupu_whispy_eyes_status),
+                 static_cast<int>(trace.pupupu_whispy_mouth_status),
+                 static_cast<int>(trace.pupupu_whispy_eyes_texture),
+                 static_cast<int>(trace.pupupu_whispy_mouth_texture),
+                 trace.random_seed);
 }
 
 std::uint64_t rollback_hash_bytes(const void* data, std::size_t size)
@@ -509,6 +545,7 @@ void rollback_reset_session_modes()
     sRollbackNetplay.playback_active = false;
     sRollbackNetplay.record_header_written = false;
     sRollbackNetplay.playback_hash_mismatches = 0;
+    sRollbackNetplay.playback_rng_only_mismatches = 0;
     sRollbackNetplay.playback_hash_matches = 0;
     sRollbackNetplay.resim_test_active = false;
     sRollbackNetplay.resim_test_completed = false;
@@ -823,6 +860,7 @@ void rollback_log_battle_transition()
     if (sRollbackNetplay.battle_active) {
         sRollbackNetplay.battle_frame = 0;
         port_diag_reset_rollback_rng();
+        port_diag_reset_rollback_stage();
         rollback_clear_frame_slots();
         rollback_log("SSB64 rollback: VS battle input capture active at host frame %u; test_delay=%d test_port=%zu\n",
                  sRollbackNetplay.host_frame,
@@ -1282,13 +1320,17 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                 sRollbackNetplay.playback_hash_mismatches++;
                 if (sRollbackNetplay.playback_hash_mismatches <= kRollbackHashMismatchLogLimit ||
                     (sRollbackNetplay.playback_hash_mismatches % 300) == 0) {
-                    rollback_log("SSB64 rollback replay: HASH MISMATCH frame %u input_frame=%u expected=0x%016llx actual=0x%016llx battle_expected=0x%016llx battle_actual=0x%016llx counts_expected f/i/w=%u/%u/%u counts_actual f/i/w=%u/%u/%u f0_expected=0x%016llx f0_actual=0x%016llx f1_expected=0x%016llx f1_actual=0x%016llx input_expected=0x%016llx input_actual=0x%016llx mismatches=%u\n",
+                    rollback_log("SSB64 rollback replay: HASH MISMATCH frame %u input_frame=%u expected=0x%016llx actual=0x%016llx battle_expected=0x%016llx battle_actual=0x%016llx stage_expected=0x%016llx stage_actual=0x%016llx seed_expected=%d seed_actual=%d counts_expected f/i/w=%u/%u/%u counts_actual f/i/w=%u/%u/%u f0_expected=0x%016llx f0_actual=0x%016llx f1_expected=0x%016llx f1_actual=0x%016llx input_expected=0x%016llx input_actual=0x%016llx mismatches=%u\n",
                                  sRollbackNetplay.battle_frame,
                                  playback_input_frame,
                                  static_cast<unsigned long long>(expected_hash.state),
                                  static_cast<unsigned long long>(state_hash.state),
                                  static_cast<unsigned long long>(expected_hash.battle),
                                  static_cast<unsigned long long>(state_hash.battle),
+                                 static_cast<unsigned long long>(expected_hash.stage),
+                                 static_cast<unsigned long long>(state_hash.stage),
+                                 expected_frame.trace.random_seed,
+                                 has_state_trace ? state_trace.random_seed : 0,
                                  expected_hash.fighter_count,
                                  expected_hash.item_count,
                                  expected_hash.weapon_count,
@@ -1304,30 +1346,7 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                                  sRollbackNetplay.playback_hash_mismatches);
                     if (sRollbackNetplay.playback_hash_mismatches <= 3 && has_state_trace) {
                         rollback_log_trace_diff(expected_frame.trace, state_trace);
-                    }
-                }
-            }
-
-            if (has_state_trace && state_trace.random_seed != expected_frame.trace.random_seed) {
-                port_diag_set_rollback_rng(expected_frame.trace.random_seed);
-                if (sRollbackNetplay.playback_hash_mismatches <= 3) {
-                    rollback_log("SSB64 rollback replay: restored RNG seed after frame %u expected=%d actual=%d\n",
-                                 sRollbackNetplay.battle_frame,
-                                 expected_frame.trace.random_seed,
-                                 state_trace.random_seed);
-                }
-                if (frame_slot.snapshot != nullptr && rollback_save_state(sRollbackNetplay.battle_frame, frame_slot.snapshot)) {
-                    frame_slot.has_snapshot = true;
-                    if (sRollbackNetplay.playback_hash_mismatches <= 3) {
-                        rollback_log("SSB64 rollback replay: refreshed snapshot after RNG restore frame %u\n",
-                                     sRollbackNetplay.battle_frame);
-                    }
-                } else {
-                    frame_slot.has_snapshot = false;
-                    sRollbackNetplay.failed_saves++;
-                    if (sRollbackNetplay.failed_saves <= 3) {
-                        rollback_log("SSB64 rollback replay: failed to refresh snapshot after RNG restore frame %u\n",
-                                     sRollbackNetplay.battle_frame);
+                        rollback_log_stage_hazard_state("mismatch");
                     }
                 }
             }
@@ -1459,4 +1478,9 @@ extern "C" int rollback_particles_disabled(void)
 extern "C" int rollback_effect_render_disabled(void)
 {
     return (sRollbackNetplay.disable_vfx || sRollbackNetplay.disable_effect_render) ? 1 : 0;
+}
+
+extern "C" int rollback_visual_rng_isolated(void)
+{
+    return (sRollbackNetplay.enabled && sRollbackNetplay.battle_active) ? 1 : 0;
 }

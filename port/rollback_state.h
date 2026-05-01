@@ -8,6 +8,7 @@ struct RollbackSnapshot;
 struct RollbackStateHashParts {
     uint64_t state;
     uint64_t battle;
+    uint64_t stage;
     uint64_t fighters[4];
     uint32_t fighter_count;
     uint32_t item_count;
@@ -46,11 +47,29 @@ struct RollbackFighterTrace {
 struct RollbackStateTrace {
     uint32_t frame_number;
     int32_t random_seed;
+    uint32_t item_spawn_wait;
+    int32_t item_force_monster_kind;
     uint8_t game_status;
     uint32_t time_remain;
     uint32_t time_passed;
     uint32_t fighter_count;
     RollbackFighterTrace fighters[4];
+};
+
+struct RollbackStageHazardTrace {
+    uint8_t pupupu_whispy_status;
+    uint16_t pupupu_whispy_wind_wait;
+    uint16_t pupupu_whispy_wind_duration;
+    int8_t pupupu_lr_players;
+    uint8_t pupupu_flowers_back_status;
+    uint8_t pupupu_flowers_back_wait;
+    uint8_t pupupu_flowers_front_status;
+    uint8_t pupupu_flowers_front_wait;
+    int8_t pupupu_whispy_eyes_status;
+    int8_t pupupu_whispy_mouth_status;
+    int8_t pupupu_whispy_eyes_texture;
+    int8_t pupupu_whispy_mouth_texture;
+    int32_t random_seed;
 };
 
 void rollback_init();
@@ -66,4 +85,5 @@ bool rollback_validate_snapshot(const RollbackSnapshot* snapshot);
 bool rollback_hash_state(uint32_t frame, uint64_t* out_hash);
 bool rollback_hash_state_parts(uint32_t frame, RollbackStateHashParts* out_parts);
 bool rollback_trace_state(uint32_t frame, RollbackStateTrace* out_trace);
+bool rollback_trace_stage_hazards(RollbackStageHazardTrace* out_trace);
 std::size_t rollback_get_snapshot_size();

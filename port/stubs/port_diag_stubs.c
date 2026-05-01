@@ -8,6 +8,7 @@
 #include <ssb_types.h>
 #include <ft/ftdef.h>
 #include <gr/grdef.h>
+#include <gr/ground.h>
 #include <sc/scene.h>
 #include <sc/scmanager.h>
 #include <sys/taskman.h>
@@ -48,6 +49,30 @@ void port_diag_set_rollback_rng(s32 seed)
 	syUtilsSetRandomSeed(seed);
 }
 
+void port_diag_reset_rollback_stage(void)
+{
+	if ((gSCManagerBattleState == NULL) || (gSCManagerBattleState->gkind != nGRKindPupupu)) {
+		return;
+	}
+
+	gGRCommonStruct.pupupu.leaves_xf = NULL;
+	gGRCommonStruct.pupupu.dust_xf = NULL;
+	gGRCommonStruct.pupupu.whispy_eyes_status = -1;
+	gGRCommonStruct.pupupu.whispy_mouth_status = -1;
+	gGRCommonStruct.pupupu.whispy_mouth_texture = -1;
+	gGRCommonStruct.pupupu.whispy_eyes_texture = -1;
+	gGRCommonStruct.pupupu.whispy_status = 0;
+	gGRCommonStruct.pupupu.lr_players = 1;
+	gGRCommonStruct.pupupu.whispy_wind_wait = syUtilsRandIntRange(GRPUPUPU_WHISPY_WAIT_DURATION_RANDOM) + GRPUPUPU_WHISPY_WAIT_DURATION_BASE;
+	gGRCommonStruct.pupupu.whispy_wind_duration = 0;
+	gGRCommonStruct.pupupu.whispy_blink_wait = syUtilsRandIntRange(GRPUPUPU_WHISPY_BLINK_WAIT_RANDOM) + GRPUPUPU_WHISPY_BLINK_WAIT_BASE;
+	gGRCommonStruct.pupupu.flowers_back_status = 0;
+	gGRCommonStruct.pupupu.flowers_front_status = 0;
+	gGRCommonStruct.pupupu.flowers_back_wait = 15;
+	gGRCommonStruct.pupupu.flowers_front_wait = 22;
+	gGRCommonStruct.pupupu.rumble_wait = 0;
+}
+
 s32 port_diag_start_rollback_vs_battle(s32 p1_character, s32 p2_character, s32 stocks)
 {
 	s32 i;
@@ -63,8 +88,6 @@ s32 port_diag_start_rollback_vs_battle(s32 p1_character, s32 p2_character, s32 s
 
 	p1_fkind = nFTKindPlayableStart + (p1_character - 1);
 	p2_fkind = nFTKindPlayableStart + (p2_character - 1);
-
-	syUtilsSetRandomSeed(0x5EED1234);
 
 	gSCManagerTransferBattleState = dSCManagerDefaultBattleState;
 	gSCManagerTransferBattleState.game_type = nSCBattleGameTypeRoyal;

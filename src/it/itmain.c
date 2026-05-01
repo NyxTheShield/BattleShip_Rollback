@@ -8,6 +8,8 @@
 #include <config.h>
 extern void portFixupStructU16(void *base, unsigned int byte_offset, unsigned int num_words);
 extern void port_log(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
+extern void rollback_crash_log_external(const char* fmt, ...);
 /* The project's shadow <stdlib.h> doesn't expose host getenv/atoi
  * (it's the decomp's slim stdlib). Forward-declare locally for the
  * SSB64_FORCE_ITEM_KIND test hook. Real prototypes per POSIX/C99. */
@@ -397,6 +399,35 @@ void itMainSetFighterRelease(GObj *item_gobj, Vec3f *vel, f32 throw_mul, u16 sta
     Vec3f pos;
     s32 joint_id;
 
+#ifdef PORT
+    if ((rollback_crash_log_is_active() != 0) && (ip != NULL) && (ip->kind == nITKindLinkBomb))
+    {
+        DObj *dobj = (item_gobj->obj_kind == nGCCommonAppendDObj) ? DObjGetStruct(item_gobj) : NULL;
+        DObj *child_dobj = (dobj != NULL) ? dobj->child : NULL;
+
+        rollback_crash_log_external("LB tag=release-pre g=%p ip=%p own=%p obj=%p d=%p ch=%p cpg=%p cpar=%p sib=%p par=%p lf=%d hold=%u all=%u p=%.1f,%.1f,%.1f v=%.1f,%.1f,%.1f\n",
+                                    (void*)item_gobj,
+                                    (void*)ip,
+                                    (void*)fighter_gobj,
+                                    item_gobj->obj,
+                                    (void*)dobj,
+                                    (void*)child_dobj,
+                                    (child_dobj != NULL) ? (void*)child_dobj->parent_gobj : NULL,
+                                    (child_dobj != NULL) ? (void*)child_dobj->parent : NULL,
+                                    (dobj != NULL) ? (void*)dobj->sib_next : NULL,
+                                    (dobj != NULL) ? (void*)dobj->parent : NULL,
+                                    ip->lifetime,
+                                    (unsigned)ip->is_hold,
+                                    (unsigned)ip->is_damage_all,
+                                    (dobj != NULL) ? dobj->translate.vec.f.x : 0.0F,
+                                    (dobj != NULL) ? dobj->translate.vec.f.y : 0.0F,
+                                    (dobj != NULL) ? dobj->translate.vec.f.z : 0.0F,
+                                    ip->physics.vel_air.x,
+                                    ip->physics.vel_air.y,
+                                    ip->physics.vel_air.z);
+    }
+#endif
+
     lbCommonEjectTreeDObj(DObjGetStruct(item_gobj));
 
     pos.x = pos.y = pos.z = 0.0F;
@@ -433,6 +464,30 @@ void itMainSetFighterRelease(GObj *item_gobj, Vec3f *vel, f32 throw_mul, u16 sta
 
     ftParamSetHammerParams(fighter_gobj);
     itMainRefreshAttackColl(item_gobj);
+
+#ifdef PORT
+    if ((rollback_crash_log_is_active() != 0) && (ip != NULL) && (ip->kind == nITKindLinkBomb))
+    {
+        DObj *dobj = (item_gobj->obj_kind == nGCCommonAppendDObj) ? DObjGetStruct(item_gobj) : NULL;
+
+        rollback_crash_log_external("LB tag=release-post g=%p ip=%p own=%p obj=%p d=%p ch=%p lf=%d hold=%u all=%u p=%.1f,%.1f,%.1f v=%.1f,%.1f,%.1f\n",
+                                    (void*)item_gobj,
+                                    (void*)ip,
+                                    (void*)fighter_gobj,
+                                    item_gobj->obj,
+                                    (void*)dobj,
+                                    (dobj != NULL) ? (void*)dobj->child : NULL,
+                                    ip->lifetime,
+                                    (unsigned)ip->is_hold,
+                                    (unsigned)ip->is_damage_all,
+                                    (dobj != NULL) ? dobj->translate.vec.f.x : 0.0F,
+                                    (dobj != NULL) ? dobj->translate.vec.f.y : 0.0F,
+                                    (dobj != NULL) ? dobj->translate.vec.f.z : 0.0F,
+                                    ip->physics.vel_air.x,
+                                    ip->physics.vel_air.y,
+                                    ip->physics.vel_air.z);
+    }
+#endif
 }
 
 // 0x80172AEC

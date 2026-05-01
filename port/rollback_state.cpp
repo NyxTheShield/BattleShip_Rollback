@@ -286,6 +286,11 @@ struct RollbackSnapshot {
     sb32 ft_main_is_attack_detect[GMCOMMON_PLAYERS_MAX];
     std::int32_t ft_main_hit_log_id;
     FTHitLog ft_main_hit_logs[10];
+    ITRandomWeights item_random_weights;
+    ITMonsterData item_monster_data;
+    ITAppearActor item_appear_actor;
+    std::int32_t item_display_mode;
+    std::int32_t item_force_monster_kind;
     GObj* gm_camera_gobj;
     f32 gm_camera_pause_eye_y;
     f32 gm_camera_pause_eye_x;
@@ -1009,39 +1014,26 @@ void rollback_unlink_dl_gobj_by_scan(GObj* gobj)
     gobj->dl_link_id = GC_COMMON_MAX_DLLINKS;
 }
 
-void rollback_free_restored_orphan_weapon_gobj(GObj* weapon_gobj)
+void rollback_quarantine_restored_orphan_weapon_gobj(GObj* weapon_gobj)
 {
     if (!rollback_is_active_weapon_gobj(weapon_gobj)) {
         return;
     }
 
-    WPStruct* wp = (weapon_gobj->user_data.p != nullptr) ? wpGetStruct(weapon_gobj) : nullptr;
-    GObjProcess* process = weapon_gobj->gobjproc_head;
-
-    if (process != nullptr && process->parent_gobj == weapon_gobj) {
-        process->link_next = nullptr;
-        process->link_prev = nullptr;
-        rollback_release_detached_process(process);
-    }
     weapon_gobj->gobjproc_head = nullptr;
     weapon_gobj->gobjproc_tail = nullptr;
-
-    if (weapon_gobj->obj_kind == nGCCommonAppendDObj && weapon_gobj->obj != nullptr) {
-        gcRemoveDObjAll(weapon_gobj);
-    }
 
     rollback_unlink_dl_gobj_by_scan(weapon_gobj);
     rollback_unlink_active_gobj_by_scan(weapon_gobj);
 
-    if (wp != nullptr && !rollback_is_wpstruct_in_active_gobjs(wp)) {
-        wp->p_sfx = nullptr;
-        wp->sfx_id = 0;
-        wp->next = sWPManagerStructsAllocFree;
-        sWPManagerStructsAllocFree = wp;
-    }
-
     weapon_gobj->user_data.p = nullptr;
-    gcSetGObjPrevAlloc(weapon_gobj);
+    weapon_gobj->obj = nullptr;
+    weapon_gobj->obj_kind = nGCCommonAppendNone;
+    weapon_gobj->link_next = nullptr;
+    weapon_gobj->link_prev = nullptr;
+    weapon_gobj->dl_link_next = nullptr;
+    weapon_gobj->dl_link_prev = nullptr;
+    weapon_gobj->dl_link_id = GC_COMMON_MAX_DLLINKS;
 }
 
 bool rollback_is_gobj_in_free_list(GObj* gobj)
@@ -1278,7 +1270,7 @@ void rollback_sanitize_after_frame_impl()
                                             (process != nullptr) ? process->link_prev : nullptr,
                                             (process != nullptr) ? process->parent_gobj : nullptr);
             }
-            rollback_free_restored_orphan_weapon_gobj(trail_gobj);
+            rollback_quarantine_restored_orphan_weapon_gobj(trail_gobj);
         }
     }
 
@@ -1709,6 +1701,68 @@ bool rollback_is_wpstruct_in_active_gobjs(WPStruct* wp_struct)
         }
     }
     return false;
+}
+
+bool rollback_is_itstruct_in_active_gobjs(ITStruct* it_struct)
+{
+    if (it_struct == nullptr) {
+        return false;
+    }
+
+    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
+        std::size_t visited = 0;
+
+        for (GObj* active_gobj = gGCCommonLinks[link_id];
+             active_gobj != nullptr && visited < 4096;
+             active_gobj = active_gobj->link_next, visited++) {
+            if (active_gobj->id == nGCCommonKindItem && active_gobj->user_data.p == it_struct) {
+                return true;
+            }
+            if (active_gobj->link_next == active_gobj) {
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+void rollback_rebuild_itstruct_free_list_excluding_active()
+{
+    ITStruct* free_head = nullptr;
+    ITStruct* free_tail = nullptr;
+    std::uint32_t free_count = 0;
+    std::uint32_t pruned_count = 0;
+    ITStruct* current_it = gITManagerStructsAllocFree;
+
+    for (std::uint32_t visited = 0; current_it != nullptr && visited < ITEM_ALLOC_MAX; visited++) {
+        ITStruct* next_it = current_it->next;
+
+        if (!rollback_is_itstruct_in_active_gobjs(current_it)) {
+            current_it->next = nullptr;
+            if (free_tail != nullptr) {
+                free_tail->next = current_it;
+            } else {
+                free_head = current_it;
+            }
+            free_tail = current_it;
+            free_count++;
+        } else {
+            pruned_count++;
+        }
+        if (next_it == current_it) {
+            break;
+        }
+        current_it = next_it;
+    }
+
+    gITManagerStructsAllocFree = free_head;
+
+    if (rollback_crash_log_is_active()) {
+        rollback_crash_log_external("FL obj=IT prune free=%u act=%u h=%p\n",
+                                    free_count,
+                                    pruned_count,
+                                    gITManagerStructsAllocFree);
+    }
 }
 
 void rollback_rebuild_wpstruct_free_list_excluding_active()
@@ -2438,6 +2492,11 @@ bool rollback_save_state(std::uint32_t frame, RollbackSnapshot* snapshot)
     memcpy(snapshot->ft_main_is_attack_detect, gFTMainIsAttackDetect, sizeof(snapshot->ft_main_is_attack_detect));
     snapshot->ft_main_hit_log_id = sFTMainHitLogID;
     memcpy(snapshot->ft_main_hit_logs, sFTMainHitLogs, sizeof(snapshot->ft_main_hit_logs));
+    snapshot->item_random_weights = gITManagerRandomWeights;
+    snapshot->item_monster_data = gITManagerMonsterData;
+    snapshot->item_appear_actor = gITManagerAppearActor;
+    snapshot->item_display_mode = gITManagerDisplayMode;
+    snapshot->item_force_monster_kind = dITManagerForceMonsterKind;
     snapshot->gm_camera_gobj = gGMCameraGObj;
     snapshot->gm_camera_pause_eye_y = gGMCameraPauseCameraEyeY;
     snapshot->gm_camera_pause_eye_x = gGMCameraPauseCameraEyeX;
@@ -2523,6 +2582,11 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
     memcpy(gFTMainIsAttackDetect, snapshot->ft_main_is_attack_detect, sizeof(snapshot->ft_main_is_attack_detect));
     sFTMainHitLogID = snapshot->ft_main_hit_log_id;
     memcpy(sFTMainHitLogs, snapshot->ft_main_hit_logs, sizeof(snapshot->ft_main_hit_logs));
+    gITManagerRandomWeights = snapshot->item_random_weights;
+    gITManagerMonsterData = snapshot->item_monster_data;
+    gITManagerAppearActor = snapshot->item_appear_actor;
+    gITManagerDisplayMode = snapshot->item_display_mode;
+    dITManagerForceMonsterKind = snapshot->item_force_monster_kind;
     gGMCameraGObj = snapshot->gm_camera_gobj;
     gGMCameraPauseCameraEyeY = snapshot->gm_camera_pause_eye_y;
     gGMCameraPauseCameraEyeX = snapshot->gm_camera_pause_eye_x;
@@ -2577,6 +2641,7 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
         rollback_rebuild_aobj_free_list_excluding_active();
         rollback_rebuild_mobj_free_list_excluding_active();
         rollback_rebuild_dobj_free_list_excluding_active();
+        rollback_rebuild_itstruct_free_list_excluding_active();
         rollback_rebuild_wpstruct_free_list_excluding_active();
         rollback_rebuild_efstruct_free_list_excluding_active();
         rollback_sanitize_pkthunder_weapon_links();
@@ -2667,7 +2732,24 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
         std::uint32_t fighter_count;
         std::uint32_t item_count;
         std::uint32_t weapon_count;
+        std::uint32_t item_spawn_wait;
+        std::int32_t item_force_monster_kind;
         HashBattlePlayer players[GMCOMMON_PLAYERS_MAX];
+    };
+
+    struct HashStageHazardState {
+        std::uint8_t pupupu_whispy_status;
+        std::uint16_t pupupu_whispy_wind_wait;
+        std::uint16_t pupupu_whispy_wind_duration;
+        std::int8_t pupupu_lr_players;
+        std::uint8_t pupupu_flowers_back_status;
+        std::uint8_t pupupu_flowers_back_wait;
+        std::uint8_t pupupu_flowers_front_status;
+        std::uint8_t pupupu_flowers_front_wait;
+        std::int8_t pupupu_whispy_eyes_status;
+        std::int8_t pupupu_whispy_mouth_status;
+        std::int8_t pupupu_whispy_eyes_texture;
+        std::int8_t pupupu_whispy_mouth_texture;
     };
 
     struct HashFighterState {
@@ -2698,7 +2780,7 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
     HashBattleState battle_hash{};
 
     battle_hash.frame_number = snapshot.frame_number;
-    battle_hash.random_seed = 0;
+    battle_hash.random_seed = snapshot.random_seed;
     battle_hash.game_type = snapshot.battle_state.game_type;
     battle_hash.gkind = snapshot.battle_state.gkind;
     battle_hash.game_rules = snapshot.battle_state.game_rules;
@@ -2708,6 +2790,8 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
     battle_hash.fighter_count = snapshot.fighter_count;
     battle_hash.item_count = snapshot.item_count;
     battle_hash.weapon_count = snapshot.weapon_count;
+    battle_hash.item_spawn_wait = snapshot.item_appear_actor.spawn_wait;
+    battle_hash.item_force_monster_kind = snapshot.item_force_monster_kind;
 
     for (std::uint32_t player = 0; player < GMCOMMON_PLAYERS_MAX; player++) {
         battle_hash.players[player].pkind = snapshot.battle_state.players[player].pkind;
@@ -2721,11 +2805,26 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
     }
 
     out_parts->battle = rollback_fnv1a(&battle_hash, sizeof(battle_hash), kRollbackHashOffset);
+    HashStageHazardState stage_hash{};
+    stage_hash.pupupu_whispy_status = snapshot.ground_common_struct.pupupu.whispy_status;
+    stage_hash.pupupu_whispy_wind_wait = snapshot.ground_common_struct.pupupu.whispy_wind_wait;
+    stage_hash.pupupu_whispy_wind_duration = snapshot.ground_common_struct.pupupu.whispy_wind_duration;
+    stage_hash.pupupu_lr_players = snapshot.ground_common_struct.pupupu.lr_players;
+    stage_hash.pupupu_flowers_back_status = snapshot.ground_common_struct.pupupu.flowers_back_status;
+    stage_hash.pupupu_flowers_back_wait = snapshot.ground_common_struct.pupupu.flowers_back_wait;
+    stage_hash.pupupu_flowers_front_status = snapshot.ground_common_struct.pupupu.flowers_front_status;
+    stage_hash.pupupu_flowers_front_wait = snapshot.ground_common_struct.pupupu.flowers_front_wait;
+    stage_hash.pupupu_whispy_eyes_status = snapshot.ground_common_struct.pupupu.whispy_eyes_status;
+    stage_hash.pupupu_whispy_mouth_status = snapshot.ground_common_struct.pupupu.whispy_mouth_status;
+    stage_hash.pupupu_whispy_eyes_texture = snapshot.ground_common_struct.pupupu.whispy_eyes_texture;
+    stage_hash.pupupu_whispy_mouth_texture = snapshot.ground_common_struct.pupupu.whispy_mouth_texture;
+    out_parts->stage = rollback_fnv1a(&stage_hash, sizeof(stage_hash), kRollbackHashOffset);
     out_parts->fighter_count = snapshot.fighter_count;
     out_parts->item_count = snapshot.item_count;
     out_parts->weapon_count = snapshot.weapon_count;
 
     std::uint64_t hash = rollback_fnv1a(&out_parts->battle, sizeof(out_parts->battle), kRollbackHashOffset);
+    hash = rollback_fnv1a(&out_parts->stage, sizeof(out_parts->stage), hash);
 
     for (std::uint32_t object_index = 0; object_index < snapshot.fighter_count; object_index++) {
         const FTStruct& fighter = snapshot.fighters[object_index];
@@ -2796,6 +2895,8 @@ bool rollback_trace_state(std::uint32_t frame, RollbackStateTrace* out_trace)
 
     out_trace->frame_number = snapshot.frame_number;
     out_trace->random_seed = snapshot.random_seed;
+    out_trace->item_spawn_wait = snapshot.item_appear_actor.spawn_wait;
+    out_trace->item_force_monster_kind = snapshot.item_force_monster_kind;
     out_trace->game_status = snapshot.battle_state.game_status;
     out_trace->time_remain = snapshot.battle_state.time_remain;
     out_trace->time_passed = snapshot.battle_state.time_passed;
@@ -2849,6 +2950,29 @@ bool rollback_trace_state(std::uint32_t frame, RollbackStateTrace* out_trace)
         }
     }
 
+    return true;
+}
+
+bool rollback_trace_stage_hazards(RollbackStageHazardTrace* out_trace)
+{
+    if (out_trace == nullptr) {
+        return false;
+    }
+
+    memset(out_trace, 0, sizeof(*out_trace));
+    out_trace->pupupu_whispy_status = gGRCommonStruct.pupupu.whispy_status;
+    out_trace->pupupu_whispy_wind_wait = gGRCommonStruct.pupupu.whispy_wind_wait;
+    out_trace->pupupu_whispy_wind_duration = gGRCommonStruct.pupupu.whispy_wind_duration;
+    out_trace->pupupu_lr_players = gGRCommonStruct.pupupu.lr_players;
+    out_trace->pupupu_flowers_back_status = gGRCommonStruct.pupupu.flowers_back_status;
+    out_trace->pupupu_flowers_back_wait = gGRCommonStruct.pupupu.flowers_back_wait;
+    out_trace->pupupu_flowers_front_status = gGRCommonStruct.pupupu.flowers_front_status;
+    out_trace->pupupu_flowers_front_wait = gGRCommonStruct.pupupu.flowers_front_wait;
+    out_trace->pupupu_whispy_eyes_status = gGRCommonStruct.pupupu.whispy_eyes_status;
+    out_trace->pupupu_whispy_mouth_status = gGRCommonStruct.pupupu.whispy_mouth_status;
+    out_trace->pupupu_whispy_eyes_texture = gGRCommonStruct.pupupu.whispy_eyes_texture;
+    out_trace->pupupu_whispy_mouth_texture = gGRCommonStruct.pupupu.whispy_mouth_texture;
+    out_trace->random_seed = syUtilsRandSeed();
     return true;
 }
 

@@ -19,6 +19,7 @@ extern void port_watchdog_note_gc_context(
 	unsigned int proc_kind,
 	unsigned int proc_priority);
 extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
 
 #ifdef PORT
 static sb32 gcUnlinkGObjProcessFromPriorityQueueRobust(GObjProcess *gobjproc);
@@ -26,6 +27,65 @@ static sb32 gcUnlinkGObjProcessFromPriorityQueueRobust(GObjProcess *gobjproc);
 static sb32 gcIsPortDebugFillPtr(const void *ptr)
 {
 	return (uintptr_t)ptr == (uintptr_t)0xCDCDCDCDCDCDCDCDull;
+}
+
+static sb32 gcPortDObjTreeContains(DObj *root_dobj, DObj *target_dobj, u32 *visited_count)
+{
+	DObj *current_dobj;
+
+	for (current_dobj = root_dobj; (current_dobj != NULL) && (*visited_count < 4096); current_dobj = current_dobj->sib_next)
+	{
+		(*visited_count)++;
+
+		if (current_dobj == target_dobj)
+		{
+			return TRUE;
+		}
+		if ((current_dobj->child != NULL) && (gcPortDObjTreeContains(current_dobj->child, target_dobj, visited_count) != FALSE))
+		{
+			return TRUE;
+		}
+		if (current_dobj->sib_next == current_dobj)
+		{
+			break;
+		}
+	}
+	return FALSE;
+}
+
+static sb32 gcPortIsDObjInActiveTree(DObj *target_dobj)
+{
+	u32 link_id;
+
+	if (target_dobj == NULL)
+	{
+		return FALSE;
+	}
+	for (link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++)
+	{
+		u32 visited_gobjs = 0;
+		GObj *active_gobj;
+
+		for (active_gobj = gGCCommonLinks[link_id]; (active_gobj != NULL) && (visited_gobjs < 4096); active_gobj = active_gobj->link_next)
+		{
+			visited_gobjs++;
+
+			if ((active_gobj->obj_kind == nGCCommonAppendDObj) && (active_gobj->obj != NULL))
+			{
+				u32 visited_dobjs = 0;
+
+				if (gcPortDObjTreeContains(DObjGetStruct(active_gobj), target_dobj, &visited_dobjs) != FALSE)
+				{
+					return TRUE;
+				}
+			}
+			if (active_gobj->link_next == active_gobj)
+			{
+				break;
+			}
+		}
+	}
+	return FALSE;
 }
 #endif
 
@@ -1383,6 +1443,27 @@ DObj* gcGetDObjSetNextAlloc(void)
 {
 	DObj *dobj;
 
+#ifdef PORT
+	while ((sGCDrawHead != NULL) && (gcPortIsDObjInActiveTree(sGCDrawHead) != FALSE))
+	{
+		DObj *skipped_dobj = sGCDrawHead;
+
+		if (rollback_crash_log_is_active() != 0)
+		{
+			rollback_crash_log_external("DOBJ alloc skip-active d=%p next=%p pg=%p par=%p ch=%p\n",
+				(void*)skipped_dobj,
+				(void*)skipped_dobj->alloc_free,
+				(void*)skipped_dobj->parent_gobj,
+				(void*)skipped_dobj->parent,
+				(void*)skipped_dobj->child);
+		}
+		sGCDrawHead = skipped_dobj->alloc_free;
+		if (sGCDrawHead == skipped_dobj)
+		{
+			sGCDrawHead = NULL;
+		}
+	}
+#endif
 	if (sGCDrawHead == NULL)
 	{
 		sGCDrawHead = syTaskmanMalloc(sGCDrawSize, 0x8);
@@ -2251,9 +2332,57 @@ void gcEjectDObj(DObj *dobj)
 	s32 i;
 	AObj *current_aobj, *next_aobj;
 	MObj *current_mobj, *next_mobj;
+#ifdef PORT
+	u32 child_eject_count = 0;
+	u32 aobj_eject_count;
+	u32 mobj_eject_count;
+	u32 mobj_aobj_eject_count;
+#endif
 
 	while (dobj->child != NULL)
 	{
+#ifdef PORT
+		DObj *child_dobj = dobj->child;
+
+		if ((++child_eject_count > 512) || (child_dobj == dobj))
+		{
+			port_log("SSB64 rollback: gcEjectDObj child loop capped dobj=%p child=%p parent=%p parent_gobj=%p\n",
+			         (void*)dobj,
+			         (void*)child_dobj,
+			         (void*)dobj->parent,
+			         (void*)dobj->parent_gobj);
+			if (rollback_crash_log_is_active() != 0)
+			{
+				rollback_crash_log_external("DOBJ eject child-cap d=%p ch=%p par=%p pg=%p\n",
+				                            (void*)dobj,
+				                            (void*)child_dobj,
+				                            (void*)dobj->parent,
+				                            (void*)dobj->parent_gobj);
+			}
+			dobj->child = NULL;
+			break;
+		}
+		if (child_dobj->parent != dobj)
+		{
+			port_log("SSB64 rollback: gcEjectDObj child parent mismatch dobj=%p child=%p child_parent=%p parent_gobj=%p\n",
+			         (void*)dobj,
+			         (void*)child_dobj,
+			         (void*)child_dobj->parent,
+			         (void*)child_dobj->parent_gobj);
+			if (rollback_crash_log_is_active() != 0)
+			{
+				rollback_crash_log_external("DOBJ eject child-par d=%p ch=%p cpar=%p cpg=%p\n",
+				                            (void*)dobj,
+				                            (void*)child_dobj,
+				                            (void*)child_dobj->parent,
+				                            (void*)child_dobj->parent_gobj);
+			}
+			dobj->child = child_dobj->sib_next;
+			child_dobj->sib_next = NULL;
+			child_dobj->sib_prev = NULL;
+			continue;
+		}
+#endif
 		gcEjectDObj(dobj->child);
 	}
 	if (dobj->parent == (DObj*)1)
@@ -2293,28 +2422,90 @@ void gcEjectDObj(DObj *dobj)
 	}
 	current_aobj = dobj->aobj;
 
+#ifdef PORT
+	aobj_eject_count = 0;
+#endif
 	while (current_aobj != NULL)
 	{
+#ifdef PORT
+		if ((++aobj_eject_count > 512) || (current_aobj == current_aobj->next))
+		{
+			port_log("SSB64 rollback: gcEjectDObj aobj loop capped dobj=%p aobj=%p next=%p parent_gobj=%p\n",
+			         (void*)dobj,
+			         (void*)current_aobj,
+			         (void*)current_aobj->next,
+			         (void*)dobj->parent_gobj);
+			rollback_crash_log_external("DOBJ eject aobj-cap d=%p a=%p an=%p pg=%p\n",
+			                            (void*)dobj,
+			                            (void*)current_aobj,
+			                            (void*)current_aobj->next,
+			                            (void*)dobj->parent_gobj);
+			break;
+		}
+#endif
 		next_aobj = current_aobj->next;
 		gcSetAObjPrevAlloc(current_aobj);
 		current_aobj = next_aobj;
 	}
+	dobj->aobj = NULL;
 	current_mobj = dobj->mobj;
 
+#ifdef PORT
+	mobj_eject_count = 0;
+#endif
 	while (current_mobj != NULL)
 	{
+#ifdef PORT
+		if ((++mobj_eject_count > 256) || (current_mobj == current_mobj->next))
+		{
+			port_log("SSB64 rollback: gcEjectDObj mobj loop capped dobj=%p mobj=%p next=%p parent_gobj=%p\n",
+			         (void*)dobj,
+			         (void*)current_mobj,
+			         (void*)current_mobj->next,
+			         (void*)dobj->parent_gobj);
+			rollback_crash_log_external("DOBJ eject mobj-cap d=%p m=%p mn=%p pg=%p\n",
+			                            (void*)dobj,
+			                            (void*)current_mobj,
+			                            (void*)current_mobj->next,
+			                            (void*)dobj->parent_gobj);
+			break;
+		}
+#endif
 		current_aobj = current_mobj->aobj;
 
+#ifdef PORT
+		mobj_aobj_eject_count = 0;
+#endif
 		while (current_aobj != NULL)
 		{
+#ifdef PORT
+			if ((++mobj_aobj_eject_count > 512) || (current_aobj == current_aobj->next))
+			{
+				port_log("SSB64 rollback: gcEjectDObj mobj aobj loop capped dobj=%p mobj=%p aobj=%p next=%p parent_gobj=%p\n",
+				         (void*)dobj,
+				         (void*)current_mobj,
+				         (void*)current_aobj,
+				         (void*)current_aobj->next,
+				         (void*)dobj->parent_gobj);
+				rollback_crash_log_external("DOBJ eject maobj-cap d=%p m=%p a=%p an=%p pg=%p\n",
+				                            (void*)dobj,
+				                            (void*)current_mobj,
+				                            (void*)current_aobj,
+				                            (void*)current_aobj->next,
+				                            (void*)dobj->parent_gobj);
+				break;
+			}
+#endif
 			next_aobj = current_aobj->next;
 			gcSetAObjPrevAlloc(current_aobj);
 			current_aobj = next_aobj;
 		}
+		current_mobj->aobj = NULL;
 		next_mobj = current_mobj->next;
 		gcSetMObjPrevAlloc(current_mobj);
 		current_mobj = next_mobj;
 	}
+	dobj->mobj = NULL;
 
 	gcSetDObjPrevAlloc(dobj);
 }
@@ -2954,16 +3145,32 @@ void gcDrawAll(void)
 GObj* gcRunGObj(GObj *gobj)
 {
 	GObj *next_gobj;
+#ifdef PORT
+	GObj *pre_run_next_gobj;
+#endif
 
 	dGCCurrentStatus = nGCStatusRunning;
 	gGCCurrentCommon = gobj;
 #ifdef PORT
+	pre_run_next_gobj = gobj->link_next;
 	port_watchdog_note_gc_context(1, gobj, gobj->id, gobj->obj_kind, (const void*)gobj->func_run, NULL, 0, 0);
 #endif
 
 	gobj->func_run(gobj);
 
 	next_gobj = gobj->link_next;
+#ifdef PORT
+	if (gcIsGObjInFreeList(gobj) != FALSE)
+	{
+		port_log("SSB64 rollback: gcRunGObj self-freed gobj=%p id=%u link_id=%u free_next=%p pre_next=%p\n",
+		         (void*)gobj, gobj->id, (unsigned)gobj->link_id,
+		         (void*)next_gobj, (void*)pre_run_next_gobj);
+		rollback_crash_log_external("RUN free g=%p id=%u l=%u fn=%p free_next=%p pre_next=%p\n",
+		                            (void*)gobj, gobj->id, (unsigned)gobj->link_id,
+		                            (const void*)gobj->func_run, (void*)next_gobj, (void*)pre_run_next_gobj);
+		next_gobj = pre_run_next_gobj;
+	}
+#endif
 
 	gGCCurrentCommon = NULL;
 	dGCCurrentStatus = nGCStatusSystem;
