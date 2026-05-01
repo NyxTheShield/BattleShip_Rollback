@@ -69,6 +69,30 @@ extern ITStruct *gITManagerStructsAllocFree;
 extern WPStruct *sWPManagerStructsAllocFree;
 extern u32 sWPManagerGroupID;
 extern GCSetup gPortRollbackGCSetup;
+extern GObjThread *gPortRollbackGObjThreadsPool;
+extern u32 gPortRollbackGObjThreadsNum;
+extern GObjStack *gPortRollbackGObjThreadStacksPool;
+extern u32 gPortRollbackGObjThreadStacksNum;
+extern GObjProcess *gPortRollbackGObjProcessesPool;
+extern u32 gPortRollbackGObjProcessesNum;
+extern GObj *gPortRollbackGObjsPool;
+extern u32 gPortRollbackGObjsNum;
+extern size_t gPortRollbackGObjSize;
+extern XObj *gPortRollbackXObjsPool;
+extern u32 gPortRollbackXObjsNum;
+extern AObj *gPortRollbackAObjsPool;
+extern u32 gPortRollbackAObjsNum;
+extern MObj *gPortRollbackMObjsPool;
+extern u32 gPortRollbackMObjsNum;
+extern DObj *gPortRollbackDObjsPool;
+extern u32 gPortRollbackDObjsNum;
+extern size_t gPortRollbackDObjSize;
+extern SObj *gPortRollbackSObjsPool;
+extern u32 gPortRollbackSObjsNum;
+extern size_t gPortRollbackSObjSize;
+extern CObj *gPortRollbackCObjsPool;
+extern u32 gPortRollbackCObjsNum;
+extern size_t gPortRollbackCObjSize;
 extern OSId dGCProcessThreadID;
 extern FTStruct *sFTManagerStructsAllocBuf;
 extern FTStruct *sFTManagerStructsAllocFree;
@@ -750,12 +774,12 @@ void rollback_restore_allocator_state(const RollbackAllocatorState* state)
 void rollback_destroy_gobj_thread_coroutines()
 {
 #ifdef PORT
-    if (gPortRollbackGCSetup.gobjthreads == nullptr) {
+    if (gPortRollbackGObjThreadsPool == nullptr) {
         return;
     }
 
-    for (std::uint32_t thread_index = 0; thread_index < gPortRollbackGCSetup.gobjthreads_num; thread_index++) {
-        OSThread* thread = &gPortRollbackGCSetup.gobjthreads[thread_index].thread;
+    for (std::uint32_t thread_index = 0; thread_index < gPortRollbackGObjThreadsNum; thread_index++) {
+        OSThread* thread = &gPortRollbackGObjThreadsPool[thread_index].thread;
 
         if (thread->port_coroutine != nullptr) {
             port_coroutine_destroy(static_cast<PortCoroutine*>(thread->port_coroutine));
@@ -768,12 +792,12 @@ void rollback_destroy_gobj_thread_coroutines()
 void rollback_clear_restored_gobj_thread_coroutines()
 {
 #ifdef PORT
-    if (gPortRollbackGCSetup.gobjthreads == nullptr) {
+    if (gPortRollbackGObjThreadsPool == nullptr) {
         return;
     }
 
-    for (std::uint32_t thread_index = 0; thread_index < gPortRollbackGCSetup.gobjthreads_num; thread_index++) {
-        OSThread* thread = &gPortRollbackGCSetup.gobjthreads[thread_index].thread;
+    for (std::uint32_t thread_index = 0; thread_index < gPortRollbackGObjThreadsNum; thread_index++) {
+        OSThread* thread = &gPortRollbackGObjThreadsPool[thread_index].thread;
 
         thread->port_coroutine = nullptr;
         if (thread->port_entry != nullptr) {
@@ -935,20 +959,30 @@ void rollback_force_empty_common_free_list(const char* reason)
         rollback_crash_log_external("SSB64 rollback load: forced empty GObj free list reason=%s active=%u setup_pool=%p setup_count=%u setup_size=%u\n",
                                     reason,
                                     active_count,
-                                    gPortRollbackGCSetup.gobjs,
-                                    gPortRollbackGCSetup.gobjs_num,
-                                    gPortRollbackGCSetup.gobj_size);
+                                    gPortRollbackGObjsPool,
+                                    gPortRollbackGObjsNum,
+                                    gPortRollbackGObjSize);
     }
 }
 
 void rollback_rebuild_common_free_list_excluding_active()
 {
-    void* gobj_pool = gPortRollbackGCSetup.gobjs;
-    const std::size_t gobj_stride = gPortRollbackGCSetup.gobj_size;
-    const std::size_t gobj_count = gPortRollbackGCSetup.gobjs_num;
+    void* gobj_pool = gPortRollbackGObjsPool;
+    const std::size_t gobj_stride = gPortRollbackGObjSize;
+    const std::size_t gobj_count = gPortRollbackGObjsNum;
 
     if (gobj_pool == nullptr || gobj_stride < sizeof(GObj) || gobj_count == 0) {
-        rollback_force_empty_common_free_list("invalid-setup-pool");
+        const std::uint32_t active_count = rollback_count_active_common_gobjs();
+        sGCCommonsActiveNum = active_count;
+
+        if (rollback_crash_log_is_active()) {
+            rollback_crash_log_external("SSB64 rollback load: kept snapshot GObj free list reason=dynamic-setup-pool active=%u head=%p setup_pool=%p setup_count=%u setup_size=%u\n",
+                                        active_count,
+                                        sGCCommonHead,
+                                        gobj_pool,
+                                        static_cast<unsigned>(gobj_count),
+                                        static_cast<unsigned>(gobj_stride));
+        }
         return;
     }
 
@@ -1031,16 +1065,15 @@ bool rollback_is_dobj_in_active_gobj_trees(DObj* dobj)
 
 void rollback_rebuild_dobj_free_list_excluding_active()
 {
-    void* dobj_pool = gPortRollbackGCSetup.dobjs;
-    const std::size_t dobj_stride = gPortRollbackGCSetup.dobj_size;
-    const std::size_t dobj_count = gPortRollbackGCSetup.dobjs_num;
+    void* dobj_pool = gPortRollbackDObjsPool;
+    const std::size_t dobj_stride = gPortRollbackDObjSize;
+    const std::size_t dobj_count = gPortRollbackDObjsNum;
 
     if (dobj_pool == nullptr || dobj_stride < sizeof(DObj) || dobj_count == 0) {
-        sGCDrawHead = nullptr;
-        sGCDrawsActiveNum = 0;
-
         if (rollback_crash_log_is_active()) {
-            rollback_crash_log_external("SSB64 rollback load: forced empty DObj free list reason=invalid-setup-pool pool=%p count=%zu stride=%zu\n",
+            rollback_crash_log_external("SSB64 rollback load: kept snapshot DObj free list reason=dynamic-setup-pool head=%p active=%u pool=%p count=%zu stride=%zu\n",
+                                        sGCDrawHead,
+                                        sGCDrawsActiveNum,
                                         dobj_pool,
                                         dobj_count,
                                         dobj_stride);
@@ -1072,6 +1105,287 @@ void rollback_rebuild_dobj_free_list_excluding_active()
                                     dobj_count,
                                     dobj_stride,
                                     sGCDrawHead);
+    }
+}
+
+bool rollback_dobj_tree_references_xobj(DObj* root_dobj, XObj* target_xobj, std::uint32_t* visited_count)
+{
+    for (DObj* current_dobj = root_dobj;
+         current_dobj != nullptr && *visited_count < 4096;
+         current_dobj = current_dobj->sib_next) {
+        (*visited_count)++;
+
+        for (std::size_t xobj_index = 0; xobj_index < ARRAY_COUNT(current_dobj->xobjs); xobj_index++) {
+            if (current_dobj->xobjs[xobj_index] == target_xobj) {
+                return true;
+            }
+        }
+        if (current_dobj->child != nullptr &&
+            rollback_dobj_tree_references_xobj(current_dobj->child, target_xobj, visited_count)) {
+            return true;
+        }
+        if (current_dobj->sib_next == current_dobj) {
+            break;
+        }
+    }
+    return false;
+}
+
+bool rollback_dobj_tree_references_aobj(DObj* root_dobj, AObj* target_aobj, std::uint32_t* visited_count)
+{
+    for (DObj* current_dobj = root_dobj;
+         current_dobj != nullptr && *visited_count < 4096;
+         current_dobj = current_dobj->sib_next) {
+        (*visited_count)++;
+
+        for (AObj* current_aobj = current_dobj->aobj; current_aobj != nullptr; current_aobj = current_aobj->next) {
+            if (current_aobj == target_aobj) {
+                return true;
+            }
+            if (current_aobj->next == current_aobj) {
+                break;
+            }
+        }
+        if (current_dobj->mobj != nullptr) {
+            for (AObj* current_aobj = current_dobj->mobj->aobj; current_aobj != nullptr; current_aobj = current_aobj->next) {
+                if (current_aobj == target_aobj) {
+                    return true;
+                }
+                if (current_aobj->next == current_aobj) {
+                    break;
+                }
+            }
+        }
+        if (current_dobj->child != nullptr &&
+            rollback_dobj_tree_references_aobj(current_dobj->child, target_aobj, visited_count)) {
+            return true;
+        }
+        if (current_dobj->sib_next == current_dobj) {
+            break;
+        }
+    }
+    return false;
+}
+
+bool rollback_dobj_tree_references_mobj(DObj* root_dobj, MObj* target_mobj, std::uint32_t* visited_count)
+{
+    for (DObj* current_dobj = root_dobj;
+         current_dobj != nullptr && *visited_count < 4096;
+         current_dobj = current_dobj->sib_next) {
+        (*visited_count)++;
+
+        if (current_dobj->mobj == target_mobj) {
+            return true;
+        }
+        if (current_dobj->child != nullptr &&
+            rollback_dobj_tree_references_mobj(current_dobj->child, target_mobj, visited_count)) {
+            return true;
+        }
+        if (current_dobj->sib_next == current_dobj) {
+            break;
+        }
+    }
+    return false;
+}
+
+template <typename Predicate>
+bool rollback_any_active_dobj_tree_matches(Predicate predicate)
+{
+    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
+        std::size_t visited_gobjs = 0;
+
+        for (GObj* active_gobj = gGCCommonLinks[link_id];
+             active_gobj != nullptr && visited_gobjs < 4096;
+             active_gobj = active_gobj->link_next, visited_gobjs++) {
+            if (active_gobj->obj_kind == nGCCommonAppendDObj && active_gobj->obj != nullptr && predicate(DObjGetStruct(active_gobj))) {
+                return true;
+            }
+            if (active_gobj->link_next == active_gobj) {
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+void rollback_rebuild_xobj_free_list_excluding_active()
+{
+    if (gPortRollbackXObjsPool == nullptr || gPortRollbackXObjsNum == 0) {
+        if (rollback_crash_log_is_active()) {
+            rollback_crash_log_external("SSB64 rollback load: kept snapshot XObj free list reason=dynamic-setup-pool head=%p active=%u\n",
+                                        sGCMatrixHead,
+                                        sGCMatrixesActiveNum);
+        }
+        return;
+    }
+
+    XObj* free_head = nullptr;
+    std::uint32_t free_count = 0;
+
+    for (std::size_t xobj_index = 0; xobj_index < gPortRollbackXObjsNum; xobj_index++) {
+        XObj* xobj = &gPortRollbackXObjsPool[xobj_index];
+        bool active = rollback_any_active_dobj_tree_matches([xobj](DObj* root_dobj) {
+            std::uint32_t visited_dobjs = 0;
+            return rollback_dobj_tree_references_xobj(root_dobj, xobj, &visited_dobjs);
+        });
+
+        if (!active) {
+            xobj->next = free_head;
+            free_head = xobj;
+            free_count++;
+        }
+    }
+
+    sGCMatrixHead = free_head;
+    sGCMatrixesActiveNum = gPortRollbackXObjsNum - free_count;
+
+    if (rollback_crash_log_is_active()) {
+        rollback_crash_log_external("SSB64 rollback load: rebuilt XObj free list active=%u free=%u total=%u head=%p\n",
+                                    sGCMatrixesActiveNum,
+                                    free_count,
+                                    gPortRollbackXObjsNum,
+                                    sGCMatrixHead);
+    }
+}
+
+void rollback_rebuild_aobj_free_list_excluding_active()
+{
+    if (gPortRollbackAObjsPool == nullptr || gPortRollbackAObjsNum == 0) {
+        if (rollback_crash_log_is_active()) {
+            rollback_crash_log_external("SSB64 rollback load: kept snapshot AObj free list reason=dynamic-setup-pool head=%p active=%u\n",
+                                        sGCAnimHead,
+                                        sGCAnimsActiveNum);
+        }
+        return;
+    }
+
+    AObj* free_head = nullptr;
+    std::uint32_t free_count = 0;
+
+    for (std::size_t aobj_index = 0; aobj_index < gPortRollbackAObjsNum; aobj_index++) {
+        AObj* aobj = &gPortRollbackAObjsPool[aobj_index];
+        bool active = rollback_any_active_dobj_tree_matches([aobj](DObj* root_dobj) {
+            std::uint32_t visited_dobjs = 0;
+            return rollback_dobj_tree_references_aobj(root_dobj, aobj, &visited_dobjs);
+        });
+
+        if (!active) {
+            aobj->next = free_head;
+            free_head = aobj;
+            free_count++;
+        }
+    }
+
+    sGCAnimHead = free_head;
+    sGCAnimsActiveNum = gPortRollbackAObjsNum - free_count;
+
+    if (rollback_crash_log_is_active()) {
+        rollback_crash_log_external("SSB64 rollback load: rebuilt AObj free list active=%u free=%u total=%u head=%p\n",
+                                    sGCAnimsActiveNum,
+                                    free_count,
+                                    gPortRollbackAObjsNum,
+                                    sGCAnimHead);
+    }
+}
+
+void rollback_rebuild_mobj_free_list_excluding_active()
+{
+    if (gPortRollbackMObjsPool == nullptr || gPortRollbackMObjsNum == 0) {
+        if (rollback_crash_log_is_active()) {
+            rollback_crash_log_external("SSB64 rollback load: kept snapshot MObj free list reason=dynamic-setup-pool head=%p active=%u\n",
+                                        sGCMaterialHead,
+                                        sGCMaterialsActive);
+        }
+        return;
+    }
+
+    MObj* free_head = nullptr;
+    std::uint32_t free_count = 0;
+
+    for (std::size_t mobj_index = 0; mobj_index < gPortRollbackMObjsNum; mobj_index++) {
+        MObj* mobj = &gPortRollbackMObjsPool[mobj_index];
+        bool active = rollback_any_active_dobj_tree_matches([mobj](DObj* root_dobj) {
+            std::uint32_t visited_dobjs = 0;
+            return rollback_dobj_tree_references_mobj(root_dobj, mobj, &visited_dobjs);
+        });
+
+        if (!active) {
+            mobj->next = free_head;
+            free_head = mobj;
+            free_count++;
+        }
+    }
+
+    sGCMaterialHead = free_head;
+    sGCMaterialsActive = gPortRollbackMObjsNum - free_count;
+
+    if (rollback_crash_log_is_active()) {
+        rollback_crash_log_external("SSB64 rollback load: rebuilt MObj free list active=%u free=%u total=%u head=%p\n",
+                                    sGCMaterialsActive,
+                                    free_count,
+                                    gPortRollbackMObjsNum,
+                                    sGCMaterialHead);
+    }
+}
+
+bool rollback_is_wpstruct_in_active_gobjs(WPStruct* wp_struct)
+{
+    if (wp_struct == nullptr) {
+        return false;
+    }
+
+    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
+        std::size_t visited = 0;
+
+        for (GObj* active_gobj = gGCCommonLinks[link_id];
+             active_gobj != nullptr && visited < 4096;
+             active_gobj = active_gobj->link_next, visited++) {
+            if (active_gobj->id == nGCCommonKindWeapon && active_gobj->user_data.p == wp_struct) {
+                return true;
+            }
+            if (active_gobj->link_next == active_gobj) {
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+void rollback_rebuild_wpstruct_free_list_excluding_active()
+{
+    WPStruct* wp_pool = gPortRollbackWPStructsAllocBuf;
+
+    if (wp_pool == nullptr) {
+        sWPManagerStructsAllocFree = nullptr;
+
+        if (rollback_crash_log_is_active()) {
+            rollback_crash_log_external("SSB64 rollback load: forced empty WPStruct free list reason=invalid-setup-pool pool=%p\n",
+                                        wp_pool);
+        }
+        return;
+    }
+
+    WPStruct* free_head = nullptr;
+    std::uint32_t free_count = 0;
+
+    for (std::size_t wp_index = 0; wp_index < WEAPON_ALLOC_MAX; wp_index++) {
+        WPStruct* wp_struct = &wp_pool[wp_index];
+
+        if (!rollback_is_wpstruct_in_active_gobjs(wp_struct)) {
+            wp_struct->next = free_head;
+            free_head = wp_struct;
+            free_count++;
+        }
+    }
+
+    sWPManagerStructsAllocFree = free_head;
+
+    if (rollback_crash_log_is_active()) {
+        rollback_crash_log_external("SSB64 rollback load: rebuilt WPStruct free list active=%u free=%u total=%u head=%p\n",
+                                    static_cast<unsigned>(WEAPON_ALLOC_MAX - free_count),
+                                    free_count,
+                                    static_cast<unsigned>(WEAPON_ALLOC_MAX),
+                                    sWPManagerStructsAllocFree);
     }
 }
 
@@ -1614,16 +1928,16 @@ bool rollback_capture_raw_pools(RollbackSnapshot* snapshot)
 {
     const std::size_t thread_stack_stride = sGCThreadStackSize + offsetof(GObjStack, stack);
 
-    if (!rollback_capture_raw_block(&snapshot->raw_gobj_threads, gPortRollbackGCSetup.gobjthreads, sizeof(GObjThread) * gPortRollbackGCSetup.gobjthreads_num) ||
-        !rollback_capture_raw_block(&snapshot->raw_gobj_thread_stacks, gPortRollbackGCSetup.gobjthreadstacks, thread_stack_stride * gPortRollbackGCSetup.gobjthreadstacks_num) ||
-        !rollback_capture_raw_block(&snapshot->raw_gobj_processes, gPortRollbackGCSetup.gobjprocs, sizeof(GObjProcess) * gPortRollbackGCSetup.gobjprocs_num) ||
-        !rollback_capture_raw_block(&snapshot->raw_gobjs, gPortRollbackGCSetup.gobjs, gPortRollbackGCSetup.gobj_size * gPortRollbackGCSetup.gobjs_num) ||
-        !rollback_capture_raw_block(&snapshot->raw_xobjs, gPortRollbackGCSetup.xobjs, sizeof(XObj) * gPortRollbackGCSetup.xobjs_num) ||
-        !rollback_capture_raw_block(&snapshot->raw_aobjs, gPortRollbackGCSetup.aobjs, sizeof(AObj) * gPortRollbackGCSetup.aobjs_num) ||
-        !rollback_capture_raw_block(&snapshot->raw_mobjs, gPortRollbackGCSetup.mobjs, sizeof(MObj) * gPortRollbackGCSetup.mobjs_num) ||
-        !rollback_capture_raw_block(&snapshot->raw_dobjs, gPortRollbackGCSetup.dobjs, gPortRollbackGCSetup.dobj_size * gPortRollbackGCSetup.dobjs_num) ||
-        !rollback_capture_raw_block(&snapshot->raw_sobjs, gPortRollbackGCSetup.sobjs, gPortRollbackGCSetup.sobj_size * gPortRollbackGCSetup.sobjs_num) ||
-        !rollback_capture_raw_block(&snapshot->raw_cobjs, gPortRollbackGCSetup.cameras, gPortRollbackGCSetup.cobj_size * gPortRollbackGCSetup.cobjs_num) ||
+    if (!rollback_capture_raw_block(&snapshot->raw_gobj_threads, gPortRollbackGObjThreadsPool, sizeof(GObjThread) * gPortRollbackGObjThreadsNum) ||
+        !rollback_capture_raw_block(&snapshot->raw_gobj_thread_stacks, gPortRollbackGObjThreadStacksPool, thread_stack_stride * gPortRollbackGObjThreadStacksNum) ||
+        !rollback_capture_raw_block(&snapshot->raw_gobj_processes, gPortRollbackGObjProcessesPool, sizeof(GObjProcess) * gPortRollbackGObjProcessesNum) ||
+        !rollback_capture_raw_block(&snapshot->raw_gobjs, gPortRollbackGObjsPool, gPortRollbackGObjSize * gPortRollbackGObjsNum) ||
+        !rollback_capture_raw_block(&snapshot->raw_xobjs, gPortRollbackXObjsPool, sizeof(XObj) * gPortRollbackXObjsNum) ||
+        !rollback_capture_raw_block(&snapshot->raw_aobjs, gPortRollbackAObjsPool, sizeof(AObj) * gPortRollbackAObjsNum) ||
+        !rollback_capture_raw_block(&snapshot->raw_mobjs, gPortRollbackMObjsPool, sizeof(MObj) * gPortRollbackMObjsNum) ||
+        !rollback_capture_raw_block(&snapshot->raw_dobjs, gPortRollbackDObjsPool, gPortRollbackDObjSize * gPortRollbackDObjsNum) ||
+        !rollback_capture_raw_block(&snapshot->raw_sobjs, gPortRollbackSObjsPool, gPortRollbackSObjSize * gPortRollbackSObjsNum) ||
+        !rollback_capture_raw_block(&snapshot->raw_cobjs, gPortRollbackCObjsPool, gPortRollbackCObjSize * gPortRollbackCObjsNum) ||
         !rollback_capture_raw_block(&snapshot->raw_ft_structs, sFTManagerStructsAllocBuf, sizeof(FTStruct) * gPortRollbackFTAllocCount) ||
         !rollback_capture_raw_block(&snapshot->raw_ft_parts, sFTManagerPartsAllocBuf, sizeof(FTParts) * gPortRollbackFTAllocCount * FTPARTS_JOINT_NUM_MAX) ||
         !rollback_capture_raw_block(&snapshot->raw_it_structs, gPortRollbackITStructsAllocBuf, sizeof(ITStruct) * ITEM_ALLOC_MAX) ||
@@ -1891,7 +2205,11 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
         rollback_log_weapon_active_chain("load-after-final-relink", snapshot->frame_number);
         rollback_sanitize_active_gobj_lists();
         rollback_rebuild_common_free_list_excluding_active();
+        rollback_rebuild_xobj_free_list_excluding_active();
+        rollback_rebuild_aobj_free_list_excluding_active();
+        rollback_rebuild_mobj_free_list_excluding_active();
         rollback_rebuild_dobj_free_list_excluding_active();
+        rollback_rebuild_wpstruct_free_list_excluding_active();
         rollback_rebuild_efstruct_free_list_excluding_active();
         rollback_log_weapon_snapshot("load-after-sanitize", snapshot->frame_number, snapshot->weapon_gobjs, snapshot->weapon_count);
         rollback_log_weapon_active_chain("load-after-sanitize", snapshot->frame_number);

@@ -127,6 +127,30 @@ GCScale dGCScaleDefault = { NULL, { 1.0F, 1.0F, 1.0F } };
 
 #ifdef PORT
 GCSetup gPortRollbackGCSetup;
+GObjThread *gPortRollbackGObjThreadsPool;
+u32 gPortRollbackGObjThreadsNum;
+GObjStack *gPortRollbackGObjThreadStacksPool;
+u32 gPortRollbackGObjThreadStacksNum;
+GObjProcess *gPortRollbackGObjProcessesPool;
+u32 gPortRollbackGObjProcessesNum;
+GObj *gPortRollbackGObjsPool;
+u32 gPortRollbackGObjsNum;
+size_t gPortRollbackGObjSize;
+XObj *gPortRollbackXObjsPool;
+u32 gPortRollbackXObjsNum;
+AObj *gPortRollbackAObjsPool;
+u32 gPortRollbackAObjsNum;
+MObj *gPortRollbackMObjsPool;
+u32 gPortRollbackMObjsNum;
+DObj *gPortRollbackDObjsPool;
+u32 gPortRollbackDObjsNum;
+size_t gPortRollbackDObjSize;
+SObj *gPortRollbackSObjsPool;
+u32 gPortRollbackSObjsNum;
+size_t gPortRollbackSObjSize;
+CObj *gPortRollbackCObjsPool;
+u32 gPortRollbackCObjsNum;
+size_t gPortRollbackCObjSize;
 #endif
 
 // // // // // // // // // // // //
@@ -3190,6 +3214,30 @@ void gcSetupObjman(GCSetup *setup)
 
 #ifdef PORT
 	gPortRollbackGCSetup = *setup;
+	gPortRollbackGObjThreadsPool = setup->gobjthreads;
+	gPortRollbackGObjThreadsNum = setup->gobjthreads_num;
+	gPortRollbackGObjThreadStacksPool = setup->gobjthreadstacks;
+	gPortRollbackGObjThreadStacksNum = setup->gobjthreadstacks_num;
+	gPortRollbackGObjProcessesPool = setup->gobjprocs;
+	gPortRollbackGObjProcessesNum = setup->gobjprocs_num;
+	gPortRollbackGObjsPool = setup->gobjs;
+	gPortRollbackGObjsNum = setup->gobjs_num;
+	gPortRollbackGObjSize = setup->gobj_size;
+	gPortRollbackXObjsPool = setup->xobjs;
+	gPortRollbackXObjsNum = setup->xobjs_num;
+	gPortRollbackAObjsPool = setup->aobjs;
+	gPortRollbackAObjsNum = setup->aobjs_num;
+	gPortRollbackMObjsPool = setup->mobjs;
+	gPortRollbackMObjsNum = setup->mobjs_num;
+	gPortRollbackDObjsPool = setup->dobjs;
+	gPortRollbackDObjsNum = setup->dobjs_num;
+	gPortRollbackDObjSize = setup->dobj_size;
+	gPortRollbackSObjsPool = setup->sobjs;
+	gPortRollbackSObjsNum = setup->sobjs_num;
+	gPortRollbackSObjSize = setup->sobj_size;
+	gPortRollbackCObjsPool = setup->cameras;
+	gPortRollbackCObjsNum = setup->cobjs_num;
+	gPortRollbackCObjSize = setup->cobj_size;
 #endif
 	sGCThreadStackSize = setup->gobjthreadstack_size;
 	sUnkUnusedSetup = setup->unk_gcsetup_0x14;
