@@ -56,7 +56,8 @@ namespace {
 constexpr std::size_t kRollbackMaxFighters = 4;
 constexpr std::size_t kRollbackMaxItems = 16;
 constexpr std::size_t kRollbackMaxWeapons = 32;
-constexpr std::size_t kRollbackMaxFighterJoints = FTPARTS_JOINT_NUM_MAX;
+constexpr std::size_t kRollbackFighterJointSlots = FTPARTS_JOINT_NUM_MAX;
+constexpr std::size_t kRollbackMaxFighterDObjs = 128;
 constexpr std::size_t kRollbackMaxObjectDObjs = 32;
 constexpr std::size_t kRollbackMaxDObjXObjs = 5;
 constexpr std::size_t kRollbackMaxDObjAObjs = 16;
@@ -73,6 +74,8 @@ struct RollbackDObjExtraState {
     std::uint32_t aobj_count;
     AObj* aobjs[kRollbackMaxDObjAObjs];
     AObj aobj_states[kRollbackMaxDObjAObjs];
+    FTParts* fighter_parts;
+    FTParts fighter_parts_state;
 };
 
 struct RollbackGObjProcessState {
@@ -135,9 +138,9 @@ struct RollbackSnapshot {
     RollbackGObjProcessState fighter_process_states[kRollbackMaxFighters];
     FTStruct fighters[kRollbackMaxFighters];
     std::uint32_t fighter_joint_counts[kRollbackMaxFighters];
-    DObj* fighter_joint_dobjs[kRollbackMaxFighters][kRollbackMaxFighterJoints];
-    DObj fighter_joint_states[kRollbackMaxFighters][kRollbackMaxFighterJoints];
-    RollbackDObjExtraState fighter_joint_extra_states[kRollbackMaxFighters][kRollbackMaxFighterJoints];
+    DObj* fighter_joint_dobjs[kRollbackMaxFighters][kRollbackMaxFighterDObjs];
+    DObj fighter_joint_states[kRollbackMaxFighters][kRollbackMaxFighterDObjs];
+    RollbackDObjExtraState fighter_joint_extra_states[kRollbackMaxFighters][kRollbackMaxFighterDObjs];
 
     std::uint32_t item_count;
     GObj* item_gobjs[kRollbackMaxItems];
@@ -389,7 +392,7 @@ bool rollback_restore_gobj_processes_all(
     return true;
 }
 
-void rollback_capture_dobj_extra_state(DObj* dobj, RollbackDObjExtraState* extra_state)
+void rollback_capture_dobj_extra_state(DObj* dobj, RollbackDObjExtraState* extra_state, bool include_fighter_parts)
 {
     if (dobj == nullptr || extra_state == nullptr) {
         return;
@@ -412,6 +415,12 @@ void rollback_capture_dobj_extra_state(DObj* dobj, RollbackDObjExtraState* extra
         extra_state->aobjs[extra_state->aobj_count] = aobj;
         extra_state->aobj_states[extra_state->aobj_count] = *aobj;
         extra_state->aobj_count++;
+    }
+
+    extra_state->fighter_parts = nullptr;
+    if (include_fighter_parts && dobj->user_data.p != nullptr) {
+        extra_state->fighter_parts = ftGetParts(dobj);
+        extra_state->fighter_parts_state = *extra_state->fighter_parts;
     }
 }
 
@@ -436,6 +445,9 @@ bool rollback_restore_dobj_extra_state(const RollbackDObjExtraState* extra_state
         }
         *extra_state->aobjs[aobj_index] = extra_state->aobj_states[aobj_index];
     }
+    if (extra_state->fighter_parts != nullptr) {
+        *extra_state->fighter_parts = extra_state->fighter_parts_state;
+    }
     return true;
 }
 
@@ -444,9 +456,6 @@ bool rollback_capture_fighter_dobj_if_new(RollbackSnapshot* snapshot, std::uint3
     if (dobj == nullptr) {
         return true;
     }
-    if (*dobj_count >= kRollbackMaxFighterJoints) {
-        return false;
-    }
 
     for (std::uint32_t joint_index = 0; joint_index < *dobj_count; joint_index++) {
         if (snapshot->fighter_joint_dobjs[fighter_index][joint_index] == dobj) {
@@ -454,47 +463,61 @@ bool rollback_capture_fighter_dobj_if_new(RollbackSnapshot* snapshot, std::uint3
         }
     }
 
+    if (*dobj_count >= kRollbackMaxFighterDObjs) {
+        return false;
+    }
+
     const std::uint32_t current_index = (*dobj_count)++;
 
     snapshot->fighter_joint_dobjs[fighter_index][current_index] = dobj;
     snapshot->fighter_joint_states[fighter_index][current_index] = *dobj;
-    rollback_capture_dobj_extra_state(dobj, &snapshot->fighter_joint_extra_states[fighter_index][current_index]);
+    rollback_capture_dobj_extra_state(dobj, &snapshot->fighter_joint_extra_states[fighter_index][current_index], true);
 
     return true;
 }
 
-void rollback_capture_fighter_dobj_tree(RollbackSnapshot* snapshot, std::uint32_t fighter_index, DObj* dobj, std::uint32_t* dobj_count)
+bool rollback_capture_fighter_dobj_tree(RollbackSnapshot* snapshot, std::uint32_t fighter_index, DObj* dobj, std::uint32_t* dobj_count)
 {
-    for (DObj* current_dobj = dobj; current_dobj != nullptr && *dobj_count < kRollbackMaxFighterJoints; current_dobj = current_dobj->sib_next) {
-        rollback_capture_fighter_dobj_if_new(snapshot, fighter_index, current_dobj, dobj_count);
+    for (DObj* current_dobj = dobj; current_dobj != nullptr; current_dobj = current_dobj->sib_next) {
+        if (!rollback_capture_fighter_dobj_if_new(snapshot, fighter_index, current_dobj, dobj_count)) {
+            return false;
+        }
 
         if (current_dobj->child != nullptr) {
-            rollback_capture_fighter_dobj_tree(snapshot, fighter_index, current_dobj->child, dobj_count);
+            if (!rollback_capture_fighter_dobj_tree(snapshot, fighter_index, current_dobj->child, dobj_count)) {
+                return false;
+            }
         }
     }
+    return true;
 }
 
-void rollback_capture_fighter_dobjs(RollbackSnapshot* snapshot)
+bool rollback_capture_fighter_dobjs(RollbackSnapshot* snapshot)
 {
     for (std::uint32_t fighter_index = 0; fighter_index < snapshot->fighter_count; fighter_index++) {
         const FTStruct& fighter = snapshot->fighters[fighter_index];
         std::uint32_t joint_count = 0;
 
-        for (std::uint32_t joint_index = 0; joint_index < kRollbackMaxFighterJoints; joint_index++) {
-            rollback_capture_fighter_dobj_if_new(snapshot, fighter_index, fighter.joints[joint_index], &joint_count);
+        for (std::uint32_t joint_index = 0; joint_index < kRollbackFighterJointSlots; joint_index++) {
+            if (!rollback_capture_fighter_dobj_if_new(snapshot, fighter_index, fighter.joints[joint_index], &joint_count)) {
+                return false;
+            }
         }
 
         if (snapshot->fighter_gobjs[fighter_index] != nullptr &&
             snapshot->fighter_gobjs[fighter_index]->obj_kind == nGCCommonAppendDObj &&
             snapshot->fighter_gobjs[fighter_index]->obj != nullptr) {
-            rollback_capture_fighter_dobj_tree(
+            if (!rollback_capture_fighter_dobj_tree(
                 snapshot,
                 fighter_index,
                 DObjGetStruct(snapshot->fighter_gobjs[fighter_index]),
-                &joint_count);
+                &joint_count)) {
+                return false;
+            }
         }
         snapshot->fighter_joint_counts[fighter_index] = joint_count;
     }
+    return true;
 }
 
 bool rollback_restore_fighter_dobjs(const RollbackSnapshot* snapshot)
@@ -502,7 +525,7 @@ bool rollback_restore_fighter_dobjs(const RollbackSnapshot* snapshot)
     for (std::uint32_t fighter_index = 0; fighter_index < snapshot->fighter_count; fighter_index++) {
         const std::uint32_t joint_count = snapshot->fighter_joint_counts[fighter_index];
 
-        if (joint_count > kRollbackMaxFighterJoints) {
+        if (joint_count > kRollbackMaxFighterDObjs) {
             return false;
         }
         for (std::uint32_t joint_index = 0; joint_index < joint_count; joint_index++) {
@@ -532,7 +555,7 @@ void rollback_capture_dobj_tree(
 
         dobjs[current_index] = current_dobj;
         dobj_states[current_index] = *current_dobj;
-        rollback_capture_dobj_extra_state(current_dobj, &dobj_extra_states[current_index]);
+        rollback_capture_dobj_extra_state(current_dobj, &dobj_extra_states[current_index], false);
 
         if (current_dobj->child != nullptr) {
             rollback_capture_dobj_tree(current_dobj->child, dobjs, dobj_states, dobj_extra_states, dobj_count);
@@ -693,7 +716,9 @@ bool rollback_save_state(std::uint32_t frame, RollbackSnapshot* snapshot)
     rollback_capture_gobj_processes_all(snapshot->item_gobjs, snapshot->item_process_states, snapshot->item_count);
     rollback_capture_gobj_processes_all(snapshot->weapon_gobjs, snapshot->weapon_process_states, snapshot->weapon_count);
 
-    rollback_capture_fighter_dobjs(snapshot);
+    if (!rollback_capture_fighter_dobjs(snapshot)) {
+        return false;
+    }
     rollback_capture_object_dobj_trees(snapshot->item_gobjs, snapshot->item_count, snapshot->item_dobj_counts, snapshot->item_dobjs, snapshot->item_dobj_states, snapshot->item_dobj_extra_states);
     rollback_capture_object_dobj_trees(snapshot->weapon_gobjs, snapshot->weapon_count, snapshot->weapon_dobj_counts, snapshot->weapon_dobjs, snapshot->weapon_dobj_states, snapshot->weapon_dobj_extra_states);
 
@@ -780,7 +805,7 @@ bool rollback_validate_snapshot(const RollbackSnapshot* snapshot)
         if (snapshot->fighter_gobjs[object_index] == nullptr) {
             return false;
         }
-        if (snapshot->fighter_joint_counts[object_index] > kRollbackMaxFighterJoints) {
+        if (snapshot->fighter_joint_counts[object_index] > kRollbackMaxFighterDObjs) {
             return false;
         }
     }

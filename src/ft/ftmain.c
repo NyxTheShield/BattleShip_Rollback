@@ -4539,6 +4539,7 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
     DObj *transn_parent;                // Parent of TrasnN_Joint
     DObj *transn_child;                 // Child of TransN_Joint
     s32 i;
+    s32 status_id_prev;
 
     status_struct = NULL;
     opening_struct = NULL;
@@ -4554,6 +4555,40 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
             fp->proc_accessory(fighter_gobj);
         }
     }
+    status_id_prev = fp->status_id;
+#ifdef PORT
+    if (status_id_prev == nFTCommonStatusLandingAirNull)
+    {
+        DObj *root = ((fighter_gobj->obj_kind == nGCCommonAppendDObj) && (fighter_gobj->obj != NULL)) ? DObjGetStruct(fighter_gobj) : NULL;
+        DObj *topn = fp->joints[nFTPartsJointTopN];
+        DObj *transn = fp->joints[nFTPartsJointTransN];
+
+        port_log(
+            "SSB64 rollback debug: ftMainSetStatus from LandingAirNull player=%d new_status=%d frame_begin=%.3f anim_speed=%.3f flags=0x%08x prev_tics=%u g_anim=%.3f "
+            "root=%p %.3f/%.3f/%.3f topn=%p %.3f/%.3f/%.3f transn=%p %.3f/%.3f/%.3f stick=%d,%d\n",
+            fp->player,
+            status_id,
+            frame_begin,
+            anim_speed,
+            flags,
+            fp->status_total_tics,
+            fighter_gobj->anim_frame,
+            root,
+            (root != NULL) ? root->anim_wait : 0.0F,
+            (root != NULL) ? root->anim_speed : 0.0F,
+            (root != NULL) ? root->anim_frame : 0.0F,
+            topn,
+            (topn != NULL) ? topn->anim_wait : 0.0F,
+            (topn != NULL) ? topn->anim_speed : 0.0F,
+            (topn != NULL) ? topn->anim_frame : 0.0F,
+            transn,
+            (transn != NULL) ? transn->anim_wait : 0.0F,
+            (transn != NULL) ? transn->anim_speed : 0.0F,
+            (transn != NULL) ? transn->anim_frame : 0.0F,
+            fp->input.pl.stick_range.x,
+            fp->input.pl.stick_range.y);
+    }
+#endif
     fp->status_id = status_id;
 
     if (fp->detail_curr != fp->detail_base)
