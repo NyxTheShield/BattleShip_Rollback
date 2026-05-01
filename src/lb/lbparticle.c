@@ -7,6 +7,7 @@ extern u16 gSYSinTable[0x800];
 #ifdef PORT
 extern void port_log(const char *fmt, ...);
 extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_particles_disabled(void);
 #endif
 
 // // // // // // // // // // // //
@@ -593,6 +594,12 @@ LBParticle* lbParticleMakePosVel(s32 bank_id, s32 script_id, f32 pos_x, f32 pos_
 // 0x800CE9E8
 LBParticle* lbParticleMakeScriptID(s32 bank_id, s32 script_id)
 {
+#ifdef PORT
+	if (rollback_particles_disabled() != 0)
+	{
+		return NULL;
+	}
+#endif
 	return lbParticleMakeChildScriptID(NULL, bank_id, script_id);
 }
 

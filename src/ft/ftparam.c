@@ -19,6 +19,7 @@ extern void port_watchdog_note_gc_context(
     unsigned int proc_priority);
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
+extern int rollback_effect_gobjs_disabled(void);
 #endif
 
 extern alSoundEffect* func_800269C0_275C0(u16);
@@ -1922,6 +1923,12 @@ void ftParamGetEffectJointPosition(FTStruct *fp, Vec3f *pos)
 // 0x800EABDC
 void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *effect_pos, Vec3f *effect_scatter, s32 lr, sb32 is_scale_pos, u32 arg7)
 {
+#ifdef PORT
+    if (rollback_effect_gobjs_disabled() != 0)
+    {
+        return NULL;
+    }
+#endif
     FTStruct *fp = ftGetStruct(fighter_gobj);
     Vec3f pos;
     Vec3f effect_pos_mod;

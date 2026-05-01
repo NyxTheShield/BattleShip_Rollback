@@ -79,6 +79,10 @@ struct RollbackNetplayState {
     bool crash_log_window_enabled;
     std::uint32_t crash_log_start;
     std::uint32_t crash_log_end;
+    bool disable_vfx;
+    bool disable_effect_gobjs;
+    bool disable_particles;
+    bool disable_effect_render;
     std::uint32_t p1_character;
     std::uint32_t p2_character;
     std::uint32_t stocks;
@@ -130,6 +134,10 @@ struct RollbackNetplayConfig {
     bool resim_test = false;
     int resim_test_frame = 300;
     int resim_test_window = 30;
+    bool disable_vfx = false;
+    bool disable_effect_gobjs = false;
+    bool disable_particles = false;
+    bool disable_effect_render = false;
 };
 
 std::string rollback_trim(const std::string& value)
@@ -358,6 +366,14 @@ void rollback_read_config_file(RollbackNetplayConfig& config)
             config.resim_test_frame = rollback_parse_int(value, config.resim_test_frame);
         } else if (key == "resim_test_window") {
             config.resim_test_window = rollback_parse_int(value, config.resim_test_window);
+        } else if (key == "disable_vfx") {
+            config.disable_vfx = rollback_parse_bool(value, config.disable_vfx);
+        } else if (key == "disable_effect_gobjs") {
+            config.disable_effect_gobjs = rollback_parse_bool(value, config.disable_effect_gobjs);
+        } else if (key == "disable_particles") {
+            config.disable_particles = rollback_parse_bool(value, config.disable_particles);
+        } else if (key == "disable_effect_render") {
+            config.disable_effect_render = rollback_parse_bool(value, config.disable_effect_render);
         }
     }
 
@@ -396,7 +412,7 @@ RollbackNetplayConfig rollback_load_config()
     config.resim_test_frame = std::max(1, config.resim_test_frame);
     config.resim_test_window = std::max(1, std::min(config.resim_test_window, static_cast<int>(kRollbackInputHistorySize - 1)));
 
-    rollback_log("SSB64 rollback: config enabled=%d test_delay=%d test_port=%d p1_character=%d p2_character=%d stocks=%d resim_test=%d resim_test_frame=%d resim_test_window=%d\n",
+    rollback_log("SSB64 rollback: config enabled=%d test_delay=%d test_port=%d p1_character=%d p2_character=%d stocks=%d resim_test=%d resim_test_frame=%d resim_test_window=%d disable_vfx=%d disable_effect_gobjs=%d disable_particles=%d disable_effect_render=%d\n",
              config.enabled ? 1 : 0,
              config.test_delay_frames,
              config.test_port,
@@ -405,7 +421,11 @@ RollbackNetplayConfig rollback_load_config()
              config.stocks,
              config.resim_test ? 1 : 0,
              config.resim_test_frame,
-             config.resim_test_window);
+             config.resim_test_window,
+             config.disable_vfx ? 1 : 0,
+             config.disable_effect_gobjs ? 1 : 0,
+             config.disable_particles ? 1 : 0,
+             config.disable_effect_render ? 1 : 0);
 
     return config;
 }
@@ -897,6 +917,10 @@ void rollback_netplay_init()
     sRollbackNetplay.crash_log_window_enabled = false;
     sRollbackNetplay.crash_log_start = 0;
     sRollbackNetplay.crash_log_end = 0;
+    sRollbackNetplay.disable_vfx = false;
+    sRollbackNetplay.disable_effect_gobjs = false;
+    sRollbackNetplay.disable_particles = false;
+    sRollbackNetplay.disable_effect_render = false;
     sRollbackNetplay.p1_character = kRollbackDefaultP1Character;
     sRollbackNetplay.p2_character = kRollbackDefaultP2Character;
     sRollbackNetplay.stocks = kRollbackDefaultStocks;
@@ -918,6 +942,10 @@ void rollback_netplay_init()
     sRollbackNetplay.resim_test_enabled = config.resim_test;
     sRollbackNetplay.resim_test_frame = static_cast<std::uint32_t>(config.resim_test_frame);
     sRollbackNetplay.resim_test_window = static_cast<std::uint32_t>(config.resim_test_window);
+    sRollbackNetplay.disable_vfx = config.disable_vfx;
+    sRollbackNetplay.disable_effect_gobjs = config.disable_effect_gobjs;
+    sRollbackNetplay.disable_particles = config.disable_particles;
+    sRollbackNetplay.disable_effect_render = config.disable_effect_render;
     sRollbackNetplay.crash_log_window_enabled = sRollbackNetplay.resim_test_enabled;
     const std::uint32_t crash_log_anchor =
         (sRollbackNetplay.resim_test_frame > sRollbackNetplay.resim_test_window)
@@ -1354,4 +1382,24 @@ extern "C" std::uint32_t rollback_netplay_get_resim_start_frame(void)
 extern "C" std::uint32_t rollback_netplay_get_resim_target_frame(void)
 {
     return sRollbackNetplay.resim_test_target;
+}
+
+extern "C" int rollback_vfx_disabled(void)
+{
+    return sRollbackNetplay.disable_vfx ? 1 : 0;
+}
+
+extern "C" int rollback_effect_gobjs_disabled(void)
+{
+    return (sRollbackNetplay.disable_vfx || sRollbackNetplay.disable_effect_gobjs) ? 1 : 0;
+}
+
+extern "C" int rollback_particles_disabled(void)
+{
+    return (sRollbackNetplay.disable_vfx || sRollbackNetplay.disable_particles) ? 1 : 0;
+}
+
+extern "C" int rollback_effect_render_disabled(void)
+{
+    return (sRollbackNetplay.disable_vfx || sRollbackNetplay.disable_effect_render) ? 1 : 0;
 }

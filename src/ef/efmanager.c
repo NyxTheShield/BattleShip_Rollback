@@ -18,6 +18,8 @@ extern void port_watchdog_note_gc_context(
     unsigned int proc_priority);
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
+extern int rollback_vfx_disabled(void);
+extern int rollback_effect_gobjs_disabled(void);
 #endif
 
 // // // // // // // // // // // //
@@ -1809,12 +1811,24 @@ EFStruct* efManagerGetNextStructAlloc(sb32 is_force_return)
 // 0x800FD4B8
 EFStruct* efManagerGetEffectNoForce(void)
 {
+#ifdef PORT
+    if (rollback_effect_gobjs_disabled() != 0)
+    {
+        return NULL;
+    }
+#endif
     return efManagerGetNextStructAlloc(FALSE);
 }
 
 // 0x800FD4D8
 EFStruct* efManagerGetEffectForce(void)
 {
+#ifdef PORT
+    if (rollback_effect_gobjs_disabled() != 0)
+    {
+        return NULL;
+    }
+#endif
     return efManagerGetNextStructAlloc(TRUE);
 }
 
@@ -2018,6 +2032,12 @@ void efManagerFuncRun(GObj *effect_gobj)
 // 0x800FD778
 GObj* efManagerMakeEffect(EFDesc *effect_desc, sb32 is_force_return)
 {
+#ifdef PORT
+    if (rollback_effect_gobjs_disabled() != 0)
+    {
+        return NULL;
+    }
+#endif
     GObj *effect_gobj;
     DObj *other_dobj;
     EFStruct *ep;

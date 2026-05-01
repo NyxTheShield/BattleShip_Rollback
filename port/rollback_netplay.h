@@ -31,6 +31,10 @@ extern "C" std::uint32_t rollback_netplay_get_host_frame(void);
 extern "C" int rollback_netplay_is_resim_active(void);
 extern "C" std::uint32_t rollback_netplay_get_resim_start_frame(void);
 extern "C" std::uint32_t rollback_netplay_get_resim_target_frame(void);
+extern "C" int rollback_vfx_disabled(void);
+extern "C" int rollback_effect_gobjs_disabled(void);
+extern "C" int rollback_particles_disabled(void);
+extern "C" int rollback_effect_render_disabled(void);
 
 extern "C" void rollback_netplay_capture_game_pads(void* pads, std::size_t pad_count, std::size_t pad_stride);
 extern "C" void rollback_netplay_capture_game_controllers(void* controllers, std::size_t controller_count, std::size_t controller_stride);
