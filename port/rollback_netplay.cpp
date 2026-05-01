@@ -1,5 +1,6 @@
 #include "rollback_netplay.h"
 
+#include "netplay_session.h"
 #include "port_log.h"
 #include "rollback_state.h"
 
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <ctime>
 #include <vector>
 
@@ -92,6 +94,14 @@ struct RollbackNetplayState {
     std::uint32_t p1_character;
     std::uint32_t p2_character;
     std::uint32_t stocks;
+    bool netplay_match_active;
+    std::uint32_t netplay_local_player_index;
+    std::uint32_t netplay_frame_delay;
+    bool netplay_local_input_valid[kRollbackInputHistorySize];
+    std::uint32_t netplay_local_input_frame[kRollbackInputHistorySize];
+    std::uint8_t netplay_local_input_pad[kRollbackInputHistorySize][kRollbackMaxPadBytes];
+    std::uint8_t netplay_last_remote_pad[kRollbackMaxPadBytes];
+    bool netplay_has_last_remote_pad;
     std::ofstream record_file;
     std::string active_replay_path;
     std::vector<RollbackReplayFrame> playback_frames;
@@ -133,6 +143,8 @@ constexpr std::uint32_t kRollbackHashMismatchLogLimit = 20;
 constexpr std::uint32_t kRollbackPlaybackInputLeadFrames = 0;
 constexpr std::uint32_t kRollbackCrashLogPreTargetFrames = 10;
 constexpr std::uint32_t kRollbackCrashLogPostTargetFrames = 10;
+constexpr std::uint32_t kNetplayMaxRemoteFrameAdvantage = 2;
+constexpr std::uint32_t kNetplayFramePaceWaitMs = 2;
 
 bool rollback_trace_equal_except_rng(const RollbackStateTrace& expected, const RollbackStateTrace& actual)
 {
@@ -460,6 +472,58 @@ RollbackFrameSlot& rollback_slot_for_frame(std::uint32_t frame)
     return sRollbackNetplay.frames[rollback_slot_index(frame)];
 }
 
+std::uint32_t rollback_hash_pad_bytes(const void* pad, std::size_t pad_size)
+{
+    const auto* bytes = static_cast<const std::uint8_t*>(pad);
+    std::uint32_t hash = 2166136261u;
+    for (std::size_t index = 0; index < pad_size; index++) {
+        hash ^= bytes[index];
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+std::uint32_t rollback_pad_head_bytes(const void* pad, std::size_t pad_size)
+{
+    std::uint32_t head = 0;
+    std::memcpy(&head, pad, std::min<std::size_t>(pad_size, sizeof(head)));
+    return head;
+}
+
+void rollback_clear_netplay_local_delay_queue()
+{
+    std::memset(sRollbackNetplay.netplay_local_input_valid, 0, sizeof(sRollbackNetplay.netplay_local_input_valid));
+    std::memset(sRollbackNetplay.netplay_local_input_frame, 0, sizeof(sRollbackNetplay.netplay_local_input_frame));
+    std::memset(sRollbackNetplay.netplay_local_input_pad, 0, sizeof(sRollbackNetplay.netplay_local_input_pad));
+}
+
+void rollback_store_netplay_local_input(std::uint32_t frame, const void* pad, std::size_t pad_size)
+{
+    const std::size_t slot_index = rollback_slot_index(frame);
+
+    sRollbackNetplay.netplay_local_input_valid[slot_index] = true;
+    sRollbackNetplay.netplay_local_input_frame[slot_index] = frame;
+    std::memset(sRollbackNetplay.netplay_local_input_pad[slot_index], 0, kRollbackMaxPadBytes);
+    std::memcpy(sRollbackNetplay.netplay_local_input_pad[slot_index],
+                pad,
+                std::min<std::size_t>(pad_size, kRollbackMaxPadBytes));
+}
+
+bool rollback_get_netplay_local_input(std::uint32_t frame, void* out_pad, std::size_t pad_size)
+{
+    const std::size_t slot_index = rollback_slot_index(frame);
+
+    if (!sRollbackNetplay.netplay_local_input_valid[slot_index] ||
+        sRollbackNetplay.netplay_local_input_frame[slot_index] != frame) {
+        return false;
+    }
+    std::memset(out_pad, 0, pad_size);
+    std::memcpy(out_pad,
+                sRollbackNetplay.netplay_local_input_pad[slot_index],
+                std::min<std::size_t>(pad_size, kRollbackMaxPadBytes));
+    return true;
+}
+
 bool rollback_slot_matches_frame(const RollbackFrameSlot& slot, std::uint32_t frame)
 {
     return slot.has_input && slot.input.frame == frame;
@@ -589,6 +653,12 @@ void rollback_reset_session_modes()
     sRollbackNetplay.stress_test_next_target = kRollbackStressTestIntervalFrames;
     sRollbackNetplay.stress_test_interval = kRollbackStressTestIntervalFrames;
     sRollbackNetplay.stress_test_window = kRollbackStressTestWindowFrames;
+    sRollbackNetplay.netplay_match_active = false;
+    sRollbackNetplay.netplay_local_player_index = 0;
+    sRollbackNetplay.netplay_frame_delay = 0;
+    rollback_clear_netplay_local_delay_queue();
+    sRollbackNetplay.netplay_has_last_remote_pad = false;
+    std::memset(sRollbackNetplay.netplay_last_remote_pad, 0, sizeof(sRollbackNetplay.netplay_last_remote_pad));
     sRollbackNetplay.playback_frames.clear();
     sRollbackNetplay.active_replay_path.clear();
     sRollbackNetplay.last_recorded_frame = UINT32_MAX;
@@ -1020,6 +1090,12 @@ void rollback_netplay_init()
     sRollbackNetplay.p1_character = kRollbackDefaultP1Character;
     sRollbackNetplay.p2_character = kRollbackDefaultP2Character;
     sRollbackNetplay.stocks = kRollbackDefaultStocks;
+    sRollbackNetplay.netplay_match_active = false;
+    sRollbackNetplay.netplay_local_player_index = 0;
+    sRollbackNetplay.netplay_frame_delay = 0;
+    rollback_clear_netplay_local_delay_queue();
+    sRollbackNetplay.netplay_has_last_remote_pad = false;
+    std::memset(sRollbackNetplay.netplay_last_remote_pad, 0, sizeof(sRollbackNetplay.netplay_last_remote_pad));
     sRollbackNetplay.last_recorded_frame = UINT32_MAX;
     sRollbackNetplay.recording_active = false;
     sRollbackNetplay.playback_active = false;
@@ -1107,6 +1183,7 @@ void rollback_netplay_shutdown()
     sRollbackNetplay.enabled = false;
     sRollbackNetplay.battle_active = false;
     sRollbackNetplay.was_battle_active = false;
+    ssb64::NetplayStopSession();
 }
 
 void rollback_netplay_set_enabled(bool enabled)
@@ -1161,10 +1238,54 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
     const std::size_t controller_count = std::min(pad_count, kRollbackMaxControllers);
     const std::size_t copy_size = std::min(pad_stride, kRollbackMaxPadBytes);
     auto* pad_bytes = static_cast<std::uint8_t*>(pads);
+    const bool network_match = sRollbackNetplay.netplay_match_active && ssb64::NetplayIsMatchActive();
+    const std::uint32_t local_player_index = sRollbackNetplay.netplay_local_player_index;
+    const std::uint32_t remote_player_index = (local_player_index == 0) ? 1u : 0u;
+    std::uint8_t physical_local_pad[kRollbackMaxPadBytes]{};
+    if (network_match && controller_count > 0) {
+        std::memcpy(physical_local_pad, pad_bytes, copy_size);
+        std::uint32_t slot_hashes[kRollbackMaxControllers]{};
+        std::uint32_t slot_heads[kRollbackMaxControllers]{};
+        for (std::size_t slot_index = 0; slot_index < controller_count; slot_index++) {
+            const std::uint8_t* slot_pad = pad_bytes + (slot_index * pad_stride);
+            slot_hashes[slot_index] = rollback_hash_pad_bytes(slot_pad, copy_size);
+            slot_heads[slot_index] = rollback_pad_head_bytes(slot_pad, copy_size);
+        }
+        ssb64::NetplayDebugLog("C f=%u lp=%u rp=%u c=%zu h=%08x,%08x,%08x,%08x b=%08x,%08x,%08x,%08x\n",
+                               sRollbackNetplay.battle_frame,
+                               local_player_index,
+                               remote_player_index,
+                               controller_count,
+                               slot_hashes[0],
+                               slot_hashes[1],
+                               slot_hashes[2],
+                               slot_hashes[3],
+                               slot_heads[0],
+                               slot_heads[1],
+                               slot_heads[2],
+                               slot_heads[3]);
+    }
 
     input_frame.pad_count = static_cast<std::uint32_t>(controller_count);
     game_input_frame.frame = sRollbackNetplay.battle_frame;
     game_input_frame.pad_count = static_cast<std::uint32_t>(controller_count);
+
+    if (network_match && !sRollbackNetplay.rollback_simulation_active) {
+        for (std::uint32_t wait_count = 0; wait_count < 8; wait_count++) {
+            std::uint32_t latest_remote_frame = 0;
+            if (!ssb64::NetplayGetLatestRemoteFrame(remote_player_index, &latest_remote_frame) ||
+                sRollbackNetplay.battle_frame <= latest_remote_frame + kNetplayMaxRemoteFrameAdvantage) {
+                break;
+            }
+            if (wait_count == 0) {
+                ssb64::NetplayDebugLog("W f=%u rp=%u lr=%u\n",
+                                       sRollbackNetplay.battle_frame,
+                                       remote_player_index,
+                                       latest_remote_frame);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(kNetplayFramePaceWaitMs));
+        }
+    }
 
     if (sRollbackNetplay.playback_active) {
         const std::uint32_t playback_input_frame = sRollbackNetplay.battle_frame + kRollbackPlaybackInputLeadFrames;
@@ -1198,6 +1319,21 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
         return;
     }
 
+    if (network_match && !sRollbackNetplay.rollback_simulation_active && controller_count > local_player_index) {
+        const std::uint32_t execution_frame = sRollbackNetplay.battle_frame + sRollbackNetplay.netplay_frame_delay;
+        rollback_store_netplay_local_input(execution_frame, physical_local_pad, copy_size);
+        ssb64::NetplayDebugLog("Q f=%u ef=%u p=%u h=%08x b=%08x\n",
+                               sRollbackNetplay.battle_frame,
+                               execution_frame,
+                               local_player_index,
+                               rollback_hash_pad_bytes(physical_local_pad, copy_size),
+                               rollback_pad_head_bytes(physical_local_pad, copy_size));
+        ssb64::NetplaySubmitLocalPad(execution_frame,
+                                     local_player_index,
+                                     physical_local_pad,
+                                     copy_size);
+    }
+
     for (std::size_t controller_index = 0; controller_index < controller_count; controller_index++) {
         std::uint8_t* pad = pad_bytes + (controller_index * pad_stride);
         const std::uint8_t* output_pad = input_frame.pads[controller_index];
@@ -1205,7 +1341,64 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
         std::memcpy(input_frame.pads[controller_index], pad, copy_size);
         input_frame.valid_mask |= (1u << controller_index);
 
-        if (sRollbackNetplay.test_delay_frames > 0 &&
+        if (network_match && controller_index == local_player_index) {
+            if (!rollback_get_netplay_local_input(sRollbackNetplay.battle_frame,
+                                                  input_frame.pads[controller_index],
+                                                  copy_size)) {
+                std::memset(input_frame.pads[controller_index], 0, copy_size);
+            }
+            output_pad = input_frame.pads[controller_index];
+            ssb64::NetplayDebugLog("A f=%u p=%zu src=locq h=%08x b=%08x\n",
+                                   sRollbackNetplay.battle_frame,
+                                   controller_index,
+                                   rollback_hash_pad_bytes(output_pad, copy_size),
+                                   rollback_pad_head_bytes(output_pad, copy_size));
+        }
+
+        if (network_match && controller_index == remote_player_index) {
+            if (ssb64::NetplayGetRemotePad(sRollbackNetplay.battle_frame,
+                                           remote_player_index,
+                                           input_frame.pads[controller_index],
+                                           copy_size)) {
+                std::memcpy(sRollbackNetplay.netplay_last_remote_pad,
+                            input_frame.pads[controller_index],
+                            copy_size);
+                sRollbackNetplay.netplay_has_last_remote_pad = true;
+                ssb64::NetplayDebugLog("A f=%u p=%zu src=rem h=%08x b=%08x\n",
+                                       sRollbackNetplay.battle_frame,
+                                       controller_index,
+                                       rollback_hash_pad_bytes(input_frame.pads[controller_index], copy_size),
+                                       rollback_pad_head_bytes(input_frame.pads[controller_index], copy_size));
+            } else if (sRollbackNetplay.netplay_has_last_remote_pad) {
+                std::memcpy(input_frame.pads[controller_index],
+                            sRollbackNetplay.netplay_last_remote_pad,
+                            copy_size);
+                ssb64::NetplayMarkPredictedPad(sRollbackNetplay.battle_frame,
+                                                remote_player_index,
+                                                input_frame.pads[controller_index],
+                                                copy_size);
+                ssb64::NetplayDebugLog("A f=%u p=%zu src=last h=%08x b=%08x\n",
+                                       sRollbackNetplay.battle_frame,
+                                       controller_index,
+                                       rollback_hash_pad_bytes(input_frame.pads[controller_index], copy_size),
+                                       rollback_pad_head_bytes(input_frame.pads[controller_index], copy_size));
+            } else {
+                std::memset(input_frame.pads[controller_index], 0, copy_size);
+                ssb64::NetplayMarkPredictedPad(sRollbackNetplay.battle_frame,
+                                                remote_player_index,
+                                                input_frame.pads[controller_index],
+                                                copy_size);
+                ssb64::NetplayDebugLog("A f=%u p=%zu src=zero h=%08x b=%08x\n",
+                                       sRollbackNetplay.battle_frame,
+                                       controller_index,
+                                       rollback_hash_pad_bytes(input_frame.pads[controller_index], copy_size),
+                                       rollback_pad_head_bytes(input_frame.pads[controller_index], copy_size));
+            }
+            output_pad = input_frame.pads[controller_index];
+        }
+
+        if (!network_match &&
+            sRollbackNetplay.test_delay_frames > 0 &&
             controller_index == sRollbackNetplay.test_delay_controller &&
             sRollbackNetplay.battle_frame >= static_cast<std::uint32_t>(sRollbackNetplay.test_delay_frames)) {
             const std::uint32_t delayed_frame =
@@ -1334,16 +1527,22 @@ bool rollback_netplay_start_synced_match(std::uint32_t p1_character,
     rollback_reset_session_modes();
     rollback_clear_frame_slots();
     sRollbackNetplay.enabled = true;
-    sRollbackNetplay.test_delay_frames = static_cast<int>(frame_delay);
+    sRollbackNetplay.test_delay_frames = 0;
     sRollbackNetplay.test_delay_controller = local_player_index;
     sRollbackNetplay.p1_character = p1_character;
     sRollbackNetplay.p2_character = p2_character;
     sRollbackNetplay.stocks = stocks;
+    sRollbackNetplay.netplay_match_active = true;
+    sRollbackNetplay.netplay_local_player_index = local_player_index;
+    sRollbackNetplay.netplay_frame_delay = frame_delay;
+    rollback_clear_netplay_local_delay_queue();
+    sRollbackNetplay.netplay_has_last_remote_pad = false;
+    std::memset(sRollbackNetplay.netplay_last_remote_pad, 0, sizeof(sRollbackNetplay.netplay_last_remote_pad));
 
     const int started = port_diag_start_rollback_vs_battle(static_cast<int>(p1_character),
                                                            static_cast<int>(p2_character),
                                                            static_cast<int>(stocks));
-    rollback_log("SSB64 netplay: synced match start p1=%u p2=%u stocks=%u delay=%u local=%u ok=%d\n",
+    rollback_log("SSB64 netplay: synced match start p1=%u p2=%u stocks=%u net_delay=%u local_delay=0 local=%u ok=%d\n",
                  p1_character,
                  p2_character,
                  stocks,
@@ -1360,6 +1559,21 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
     }
 
     sRollbackNetplay.host_frame = host_frame;
+
+    if (sRollbackNetplay.netplay_match_active && !sRollbackNetplay.rollback_simulation_active) {
+        std::uint32_t mispredict_frame = 0;
+        if (ssb64::NetplayConsumeMispredictFrame(&mispredict_frame) &&
+            mispredict_frame < sRollbackNetplay.battle_frame) {
+            const std::uint32_t rollback_window = sRollbackNetplay.battle_frame - mispredict_frame;
+            rollback_log("SSB64 netplay: remote input mismatch frame=%u target=%u window=%u\n",
+                         mispredict_frame,
+                         sRollbackNetplay.battle_frame,
+                         rollback_window);
+            rollback_begin_simulation(sRollbackNetplay.battle_frame, rollback_window);
+            return;
+        }
+    }
+
     RollbackFrameSlot& frame_slot = rollback_slot_for_frame(sRollbackNetplay.battle_frame);
 
     if (!sRollbackNetplay.rollback_simulation_active) {
@@ -1524,6 +1738,14 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                 sRollbackNetplay.resim_test_completed = true;
                 rollback_begin_simulation(sRollbackNetplay.battle_frame, sRollbackNetplay.resim_test_window);
             }
+        } else if (sRollbackNetplay.rollback_simulation_active &&
+                   sRollbackNetplay.battle_frame == sRollbackNetplay.rollback_simulation_target) {
+            sRollbackNetplay.rollback_simulation_active = false;
+            sRollbackNetplay.rollback_simulation_passes++;
+            rollback_log("SSB64 netplay resim: complete start=%u target=%u state=0x%016llx\n",
+                         sRollbackNetplay.rollback_simulation_start,
+                         sRollbackNetplay.rollback_simulation_target,
+                         static_cast<unsigned long long>(state_hash.state));
         }
         if (rollback_crash_log_is_active()) {
             rollback_crash_log_external("F f=%u h=%u s=%016llx b=%016llx p0=%016llx p1=%016llx sv=%u fl=%u r=%d\n",

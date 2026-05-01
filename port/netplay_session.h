@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 
 namespace ssb64 {
 
@@ -16,8 +17,15 @@ bool NetplayStartHost(std::uint32_t character, std::uint32_t stocks, std::uint32
 bool NetplayStartJoin(const char* ip, std::uint32_t port, std::uint32_t character, std::uint32_t frame_delay);
 void NetplayStopSession();
 bool NetplayConsumeStart(NetplayStartInfo* out_start);
+void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, const void* pad, std::size_t pad_size);
+bool NetplayGetRemotePad(std::uint32_t frame, std::uint32_t player_index, void* out_pad, std::size_t pad_size);
+bool NetplayGetLatestRemoteFrame(std::uint32_t player_index, std::uint32_t* out_frame);
+void NetplayMarkPredictedPad(std::uint32_t frame, std::uint32_t player_index, const void* pad, std::size_t pad_size);
+bool NetplayConsumeMispredictFrame(std::uint32_t* out_frame);
+void NetplayDebugLog(const char* fmt, ...);
 const char* NetplayGetStatus();
 std::uint32_t NetplayGetBoundPort();
 bool NetplayIsBusy();
+bool NetplayIsMatchActive();
 
 } // namespace ssb64
