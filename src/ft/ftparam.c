@@ -20,26 +20,9 @@ extern void port_watchdog_note_gc_context(
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
 extern int rollback_effect_gobjs_disabled(void);
-extern int rollback_visual_rng_isolated(void);
 #endif
 
 extern alSoundEffect* func_800269C0_275C0(u16);
-
-#ifdef PORT
-static f32 ftParamVisualRandFloat(void)
-{
-    s32 seed = syUtilsRandSeed();
-    f32 value = syUtilsRandFloat();
-
-    if (rollback_visual_rng_isolated() != 0)
-    {
-        syUtilsSetRandomSeed(seed);
-    }
-    return value;
-}
-#else
-#define ftParamVisualRandFloat syUtilsRandFloat
-#endif
 
 // // // // // // // // // // // //
 //                               //
@@ -2049,15 +2032,15 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         {
             if (effect_scatter->x != 0)
             {
-                pos.x += (ftParamVisualRandFloat() - 0.5F) * (effect_scatter->x * 2.0F);
+                pos.x += (syUtilsRandFloat() - 0.5F) * (effect_scatter->x * 2.0F);
             }
             if (effect_scatter->y != 0)
             {
-                pos.y += (ftParamVisualRandFloat() - 0.5F) * (effect_scatter->y * 2.0F);
+                pos.y += (syUtilsRandFloat() - 0.5F) * (effect_scatter->y * 2.0F);
             }
             if (effect_scatter->z != 0)
             {
-                pos.z += (ftParamVisualRandFloat() - 0.5F) * (effect_scatter->z * 2.0F);
+                pos.z += (syUtilsRandFloat() - 0.5F) * (effect_scatter->z * 2.0F);
             }
         }
         if (is_scale_pos != FALSE)
@@ -2143,8 +2126,8 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         break;
 
     case nEFKindDustExpandLarge:
-        pos.x += ((ftParamVisualRandFloat() * 160.0F) - 80.0F);
-        pos.y += ((ftParamVisualRandFloat() * 160.0F) - 80.0F);
+        pos.x += ((syUtilsRandFloat() * 160.0F) - 80.0F);
+        pos.y += ((syUtilsRandFloat() * 160.0F) - 80.0F);
 
         effect = efManagerDustExpandLargeMakeEffect(&pos);
         break;

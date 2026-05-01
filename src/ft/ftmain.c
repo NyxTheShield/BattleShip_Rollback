@@ -17,28 +17,11 @@ extern void port_watchdog_note_gc_context(
     unsigned int proc_priority);
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
-extern int rollback_visual_rng_isolated(void);
 #endif
 #include <sys/controller.h>
 
 extern alSoundEffect* func_800269C0_275C0(u16);
 extern void func_ovl0_800C9A38();
-
-#ifdef PORT
-static s32 ftMainAudioRandIntRange(s32 range)
-{
-    s32 seed = syUtilsRandSeed();
-    s32 value = syUtilsRandIntRange(range);
-
-    if (rollback_visual_rng_isolated() != 0)
-    {
-        syUtilsSetRandomSeed(seed);
-    }
-    return value;
-}
-#else
-#define ftMainAudioRandIntRange syUtilsRandIntRange
-#endif
 
 // // // // // // // // // // // //
 //                               //
@@ -428,7 +411,7 @@ void ftMainParseMotionEvent(GObj *fighter_gobj, FTStruct *fp, FTMotionScript *ms
     case nFTMotionEventPlaySmashVoice:
         if (!(fp->is_muted))
         {
-            ftParamPlayVoice(fp, fp->attr->smash_sfx[ftMainAudioRandIntRange(ARRAY_COUNT(fp->attr->smash_sfx))]);
+            ftParamPlayVoice(fp, fp->attr->smash_sfx[syUtilsRandIntRange(ARRAY_COUNT(fp->attr->smash_sfx))]);
 
             ftMotionEventAdvance(ms, FTMotionEventDefault);
         }

@@ -178,7 +178,6 @@ const char* rollback_weapon_kind_name(std::int32_t kind)
 void rollback_rebuild_process_priority_queues();
 bool rollback_is_wpstruct_in_active_gobjs(WPStruct* wp_struct);
 bool rollback_is_active_weapon_gobj(GObj* gobj);
-void rollback_rebuild_process_free_list_excluding_active();
 
 } // namespace
 
@@ -928,102 +927,6 @@ bool rollback_is_process_in_list(GObjProcess* process, GObjProcess* head)
     return false;
 }
 
-bool rollback_is_process_in_active_gobjs(GObjProcess* process)
-{
-    if (process == nullptr) {
-        return false;
-    }
-
-    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
-        std::size_t gobj_visited = 0;
-
-        for (GObj* gobj = gGCCommonLinks[link_id];
-             gobj != nullptr && gobj_visited < 4096;
-             gobj = gobj->link_next, gobj_visited++) {
-            if (rollback_is_process_in_list(process, gobj->gobjproc_head)) {
-                return true;
-            }
-            if (gobj->link_next == gobj) {
-                break;
-            }
-        }
-    }
-    return false;
-}
-
-std::uint32_t rollback_count_active_gobj_processes()
-{
-    std::uint32_t active_count = 0;
-
-    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
-        std::size_t gobj_visited = 0;
-
-        for (GObj* gobj = gGCCommonLinks[link_id];
-             gobj != nullptr && gobj_visited < 4096;
-             gobj = gobj->link_next, gobj_visited++) {
-            std::size_t process_visited = 0;
-
-            for (GObjProcess* process = gobj->gobjproc_head;
-                 process != nullptr && process_visited < 256;
-                 process = process->link_next, process_visited++) {
-                active_count++;
-                if (process->link_next == process) {
-                    break;
-                }
-            }
-            if (gobj->link_next == gobj) {
-                break;
-            }
-        }
-    }
-    return active_count;
-}
-
-void rollback_rebuild_process_free_list_excluding_active()
-{
-    GObjProcess* free_head = nullptr;
-    std::uint32_t free_count = 0;
-    const std::uint32_t active_count = rollback_count_active_gobj_processes();
-
-    if (gPortRollbackGObjProcessesPool == nullptr || gPortRollbackGObjProcessesNum == 0) {
-        sGCProcessHead = nullptr;
-        sGCProcessesActive = active_count;
-
-        if (rollback_crash_log_is_active()) {
-            rollback_crash_log_external("FL obj=P force=0 act=%u pool=%p n=%u\n",
-                                        active_count,
-                                        gPortRollbackGObjProcessesPool,
-                                        gPortRollbackGObjProcessesNum);
-        }
-        return;
-    }
-
-    for (std::uint32_t process_index = 0; process_index < gPortRollbackGObjProcessesNum; process_index++) {
-        GObjProcess* process = &gPortRollbackGObjProcessesPool[process_index];
-
-        if (!rollback_is_process_in_active_gobjs(process)) {
-            process->parent_gobj = nullptr;
-            process->link_prev = nullptr;
-            process->priority_next = nullptr;
-            process->priority_prev = nullptr;
-            process->link_next = free_head;
-            free_head = process;
-            free_count++;
-        }
-    }
-
-    sGCProcessHead = free_head;
-    sGCProcessesActive = active_count;
-
-    if (rollback_crash_log_is_active()) {
-        rollback_crash_log_external("FL obj=P reb act=%u free=%u n=%u h=%p\n",
-                                    active_count,
-                                    free_count,
-                                    gPortRollbackGObjProcessesNum,
-                                    sGCProcessHead);
-    }
-}
-
 void rollback_release_detached_process(GObjProcess* process)
 {
     if (process == nullptr || rollback_is_process_in_free_list(process)) {
@@ -1414,50 +1317,6 @@ void rollback_force_empty_common_free_list(const char* reason)
     }
 }
 
-void rollback_prune_dynamic_common_free_list_excluding_active(const char* reason)
-{
-    GObj* free_head = nullptr;
-    GObj* free_tail = nullptr;
-    std::uint32_t free_count = 0;
-    std::uint32_t pruned_count = 0;
-
-    std::size_t visited = 0;
-    for (GObj* gobj = sGCCommonHead; gobj != nullptr && visited < 4096; visited++) {
-        GObj* next_gobj = (gobj->link_next == gobj) ? nullptr : gobj->link_next;
-
-        if (!rollback_is_gobj_in_active_common_lists(gobj)) {
-            gobj->link_prev = nullptr;
-            gobj->link_next = nullptr;
-
-            if (free_tail != nullptr) {
-                free_tail->link_next = gobj;
-            } else {
-                free_head = gobj;
-            }
-            free_tail = gobj;
-            free_count++;
-        } else {
-            gobj->link_prev = nullptr;
-            gobj->link_next = nullptr;
-            pruned_count++;
-        }
-        gobj = next_gobj;
-    }
-
-    sGCCommonHead = free_head;
-    const std::uint32_t active_count = rollback_count_active_common_gobjs();
-    sGCCommonsActiveNum = active_count;
-
-    if (rollback_crash_log_is_active()) {
-        rollback_crash_log_external("FL obj=G prune-dyn why=%s act=%u free=%u drop=%u h=%p\n",
-                                    reason,
-                                    active_count,
-                                    free_count,
-                                    pruned_count,
-                                    sGCCommonHead);
-    }
-}
-
 void rollback_rebuild_common_free_list_excluding_active()
 {
     void* gobj_pool = gPortRollbackGObjsPool;
@@ -1465,7 +1324,17 @@ void rollback_rebuild_common_free_list_excluding_active()
     const std::size_t gobj_count = gPortRollbackGObjsNum;
 
     if (gobj_pool == nullptr || gobj_stride < sizeof(GObj) || gobj_count == 0) {
-        rollback_prune_dynamic_common_free_list_excluding_active("no-pool");
+        const std::uint32_t active_count = rollback_count_active_common_gobjs();
+        sGCCommonsActiveNum = active_count;
+
+        if (rollback_crash_log_is_active()) {
+            rollback_crash_log_external("FL obj=G keep=dyn act=%u h=%p pool=%p n=%u sz=%u\n",
+                                        active_count,
+                                        sGCCommonHead,
+                                        gobj_pool,
+                                        static_cast<unsigned>(gobj_count),
+                                        static_cast<unsigned>(gobj_stride));
+        }
         return;
     }
 
@@ -2766,7 +2635,6 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
         restored = restored && rollback_relink_common_object_list(nGCCommonLinkIDWeapon, snapshot->weapon_gobjs, snapshot->weapon_count);
         rollback_log_weapon_snapshot("load-after-final-relink", snapshot->frame_number, snapshot->weapon_gobjs, snapshot->weapon_count);
         rollback_log_weapon_active_chain("load-after-final-relink", snapshot->frame_number);
-        rollback_rebuild_common_free_list_excluding_active();
         rollback_sanitize_active_gobj_lists();
         rollback_rebuild_common_free_list_excluding_active();
         rollback_rebuild_xobj_free_list_excluding_active();
@@ -2781,7 +2649,6 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
         rollback_log_weapon_snapshot("load-after-sanitize", snapshot->frame_number, snapshot->weapon_gobjs, snapshot->weapon_count);
         rollback_log_weapon_active_chain("load-after-sanitize", snapshot->frame_number);
         rollback_rebuild_process_priority_queues();
-        rollback_rebuild_process_free_list_excluding_active();
         rollback_repair_camera_process();
     } else {
         rollback_crash_log_external("LOAD fail f=%u ft=%u it=%u wp=%u\n",

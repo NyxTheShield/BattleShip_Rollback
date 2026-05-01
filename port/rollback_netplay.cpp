@@ -142,22 +142,6 @@ bool rollback_trace_equal_except_rng(const RollbackStateTrace& expected, const R
     actual_without_rng.random_seed = 0;
     return std::memcmp(&expected_without_rng, &actual_without_rng, sizeof(expected_without_rng)) == 0;
 }
-
-bool rollback_hash_equal_except_rng(const RollbackStateHashParts& expected, const RollbackStateHashParts& actual)
-{
-    return
-        expected.battle_no_rng == actual.battle_no_rng &&
-        expected.stage == actual.stage &&
-        expected.fighter_count == actual.fighter_count &&
-        expected.item_count == actual.item_count &&
-        expected.weapon_count == actual.weapon_count &&
-        expected.fighters[0] == actual.fighters[0] &&
-        expected.fighters[1] == actual.fighters[1] &&
-        expected.fighters[2] == actual.fighters[2] &&
-        expected.fighters[3] == actual.fighters[3] &&
-        std::memcmp(expected.items, actual.items, sizeof(expected.items)) == 0 &&
-        std::memcmp(expected.weapons, actual.weapons, sizeof(expected.weapons)) == 0;
-}
 constexpr std::uint32_t kRollbackCrashLogPreSnapshotFrames = 10;
 
 struct RollbackNetplayConfig {
@@ -830,12 +814,7 @@ bool rollback_begin_simulation(std::uint32_t target_frame, std::uint32_t rollbac
         if (rollback_hash_state_parts(start_frame, &loaded_hash) &&
             rollback_trace_state(start_frame, &loaded_trace)) {
             const RollbackReplayFrame& expected_start_frame = sRollbackNetplay.playback_frames[start_frame];
-            const bool loaded_snapshot_rng_only =
-                loaded_hash.state != expected_start_frame.hash.state &&
-                rollback_hash_equal_except_rng(expected_start_frame.hash, loaded_hash) &&
-                rollback_trace_equal_except_rng(expected_start_frame.trace, loaded_trace);
-            loaded_snapshot_matches_replay =
-                (loaded_hash.state == expected_start_frame.hash.state) || loaded_snapshot_rng_only;
+            loaded_snapshot_matches_replay = (loaded_hash.state == expected_start_frame.hash.state);
             rollback_log("SSB64 rollback resim: loaded snapshot check frame=%u expected=0x%016llx actual=0x%016llx battle_expected=0x%016llx battle_actual=0x%016llx counts_expected f/i/w=%u/%u/%u counts_actual f/i/w=%u/%u/%u seed_expected=%d seed_actual=%d i0_expected=0x%016llx i0_actual=0x%016llx w0_expected=0x%016llx w0_actual=0x%016llx match=%d\n",
                          start_frame,
                          static_cast<unsigned long long>(expected_start_frame.hash.state),
@@ -854,7 +833,7 @@ bool rollback_begin_simulation(std::uint32_t target_frame, std::uint32_t rollbac
                          static_cast<unsigned long long>(loaded_hash.items[0]),
                          static_cast<unsigned long long>(expected_start_frame.hash.weapons[0]),
                          static_cast<unsigned long long>(loaded_hash.weapons[0]),
-                         loaded_snapshot_matches_replay ? (loaded_snapshot_rng_only ? 2 : 1) : 0);
+                         loaded_snapshot_matches_replay ? 1 : 0);
             rollback_log_trace_diff(expected_start_frame.trace, loaded_trace);
         }
     }
@@ -1397,7 +1376,17 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
             } else {
                 const bool rng_only_mismatch =
                     has_state_trace &&
-                    rollback_hash_equal_except_rng(expected_hash, state_hash) &&
+                    expected_hash.battle_no_rng == state_hash.battle_no_rng &&
+                    expected_hash.stage == state_hash.stage &&
+                    expected_hash.fighter_count == state_hash.fighter_count &&
+                    expected_hash.item_count == state_hash.item_count &&
+                    expected_hash.weapon_count == state_hash.weapon_count &&
+                    expected_hash.fighters[0] == state_hash.fighters[0] &&
+                    expected_hash.fighters[1] == state_hash.fighters[1] &&
+                    expected_hash.fighters[2] == state_hash.fighters[2] &&
+                    expected_hash.fighters[3] == state_hash.fighters[3] &&
+                    std::memcmp(expected_hash.items, state_hash.items, sizeof(expected_hash.items)) == 0 &&
+                    std::memcmp(expected_hash.weapons, state_hash.weapons, sizeof(expected_hash.weapons)) == 0 &&
                     expected_input_hash == actual_input_hash &&
                     rollback_trace_equal_except_rng(expected_frame.trace, state_trace);
 
@@ -1454,17 +1443,12 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
             if (sRollbackNetplay.rollback_simulation_active &&
                 sRollbackNetplay.battle_frame == sRollbackNetplay.rollback_simulation_target) {
                 sRollbackNetplay.rollback_simulation_active = false;
-                const bool resim_rng_only_match =
-                    has_state_trace &&
-                    rollback_hash_equal_except_rng(expected_hash, state_hash) &&
-                    rollback_trace_equal_except_rng(expected_frame.trace, state_trace);
-                if (state_hash.state == expected_hash.state || resim_rng_only_match) {
+                if (state_hash.state == expected_hash.state) {
                     sRollbackNetplay.rollback_simulation_passes++;
-                    rollback_log("SSB64 rollback resim: PASS start=%u target=%u state=0x%016llx%s\n",
+                    rollback_log("SSB64 rollback resim: PASS start=%u target=%u state=0x%016llx\n",
                                  sRollbackNetplay.rollback_simulation_start,
                                  sRollbackNetplay.rollback_simulation_target,
-                                 static_cast<unsigned long long>(state_hash.state),
-                                 resim_rng_only_match && state_hash.state != expected_hash.state ? " rng-only" : "");
+                                 static_cast<unsigned long long>(state_hash.state));
                 } else {
                     sRollbackNetplay.rollback_simulation_failures++;
                     rollback_log("SSB64 rollback resim: FAIL start=%u target=%u expected=0x%016llx actual=0x%016llx\n",
