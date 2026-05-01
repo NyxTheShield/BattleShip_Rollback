@@ -13,6 +13,12 @@ struct RollbackInputFrame {
     std::uint8_t pads[kRollbackMaxControllers][kRollbackMaxPadBytes];
 };
 
+struct RollbackNetplayStats {
+    std::uint32_t resim_passes;
+    std::uint32_t resim_failures;
+    std::uint32_t hash_mismatches;
+};
+
 void rollback_netplay_init();
 void rollback_netplay_shutdown();
 
@@ -28,6 +34,7 @@ extern "C" void rollback_crash_log_external(const char* fmt, ...);
 extern "C" int rollback_crash_log_is_active(void);
 extern "C" std::uint32_t rollback_netplay_get_battle_frame(void);
 extern "C" std::uint32_t rollback_netplay_get_host_frame(void);
+extern "C" RollbackNetplayStats rollback_netplay_get_stats(void);
 extern "C" int rollback_netplay_is_resim_active(void);
 extern "C" std::uint32_t rollback_netplay_get_resim_start_frame(void);
 extern "C" std::uint32_t rollback_netplay_get_resim_target_frame(void);

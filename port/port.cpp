@@ -21,6 +21,7 @@
 #include "bridge/audio_bridge.h"
 #include "first_run.h"
 #include "gui/MenuBar.h"
+#include "gui/RollbackStatsOverlay.h"
 #include "renderdoc_trigger.h"
 #include "port_log.h"
 #include "rollback_netplay.h"
@@ -412,6 +413,7 @@ int PortInit(int argc, char* argv[]) {
 		// Top-of-screen menu bar (File / View / Help). Toggle with F1.
 		if (auto gui = window->GetGui()) {
 			gui->SetMenuBar(std::make_shared<ssb64::MenuBar>());
+			gui->AddGuiWindow(std::make_shared<ssb64::RollbackStatsOverlay>());
 			port_log("SSB64: MenuBar attached\n");
 		}
 	}
