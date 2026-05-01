@@ -4378,10 +4378,46 @@ GObj* efManagerFireSparkMakeEffect(GObj *fighter_gobj) // I really have no idea 
 void efManagerFoxReflectorSetAnimID(GObj *effect_gobj, s32 anim_id)
 {
     EFStruct *ep = efGetStruct(effect_gobj);
+    AObjEvent32 **anim_joints;
+
+#ifdef PORT
+    if ((anim_id < 0) || (anim_id >= ARRAY_COUNT(dEFManagerFoxReflectorAnimJointOffsets)))
+    {
+        rollback_crash_log_external("SSB64 rollback reflector: ignored invalid anim_id effect=%p ep=%p anim_id=%d index=%d status=%d obj=%p frame=%f\n",
+            (void*)effect_gobj,
+            (void*)ep,
+            anim_id,
+            (ep != NULL) ? ep->effect_vars.reflector.index : -1,
+            (ep != NULL) ? ep->effect_vars.reflector.status : -1,
+            (effect_gobj != NULL) ? effect_gobj->obj : NULL,
+            (effect_gobj != NULL) ? effect_gobj->anim_frame : 0.0F);
+        if (ep != NULL)
+        {
+            ep->effect_vars.reflector.status = 4;
+        }
+        return;
+    }
+#endif
 
     ep->effect_vars.reflector.index = anim_id;
 
-    gcAddAnimJointAll(effect_gobj, lbRelocGetFileData(AObjEvent32**, gFTDataFoxSpecial2, dEFManagerFoxReflectorAnimJointOffsets[anim_id]), 0.0F);
+    anim_joints = lbRelocGetFileData(AObjEvent32**, gFTDataFoxSpecial2, dEFManagerFoxReflectorAnimJointOffsets[anim_id]);
+#ifdef PORT
+    if (((uintptr_t)anim_joints == (uintptr_t)0xFFFFFFFFFFFFFFFFull) ||
+        ((uintptr_t)anim_joints == (uintptr_t)0xCDCDCDCDCDCDCDCDull))
+    {
+        rollback_crash_log_external("SSB64 rollback reflector: skipped invalid anim_joints effect=%p ep=%p anim_id=%d offset=0x%llx anim_joints=%p obj=%p frame=%f\n",
+            (void*)effect_gobj,
+            (void*)ep,
+            anim_id,
+            (unsigned long long)dEFManagerFoxReflectorAnimJointOffsets[anim_id],
+            (void*)anim_joints,
+            (effect_gobj != NULL) ? effect_gobj->obj : NULL,
+            (effect_gobj != NULL) ? effect_gobj->anim_frame : 0.0F);
+        return;
+    }
+#endif
+    gcAddAnimJointAll(effect_gobj, anim_joints, 0.0F);
     gcPlayAnimAll(effect_gobj);
 }
 

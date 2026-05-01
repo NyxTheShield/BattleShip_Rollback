@@ -28,6 +28,9 @@ extern "C" void rollback_crash_log_external(const char* fmt, ...);
 extern "C" int rollback_crash_log_is_active(void);
 extern "C" std::uint32_t rollback_netplay_get_battle_frame(void);
 extern "C" std::uint32_t rollback_netplay_get_host_frame(void);
+extern "C" int rollback_netplay_is_resim_active(void);
+extern "C" std::uint32_t rollback_netplay_get_resim_start_frame(void);
+extern "C" std::uint32_t rollback_netplay_get_resim_target_frame(void);
 
 extern "C" void rollback_netplay_capture_game_pads(void* pads, std::size_t pad_count, std::size_t pad_stride);
 extern "C" void rollback_netplay_capture_game_controllers(void* controllers, std::size_t controller_count, std::size_t controller_stride);

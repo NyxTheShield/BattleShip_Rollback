@@ -173,6 +173,20 @@ void gcAddAnimJointAll(GObj *gobj, AObjEvent32 **anim_joints, f32 anim_frame)
 {
     DObj *dobj = DObjGetStruct(gobj);
     ub8 is_anim_root = TRUE;
+
+#ifdef PORT
+    if (((uintptr_t)anim_joints == (uintptr_t)0xFFFFFFFFFFFFFFFFull) ||
+        ((uintptr_t)anim_joints == (uintptr_t)0xCDCDCDCDCDCDCDCDull))
+    {
+        rollback_crash_log_external("SSB64 rollback: gcAddAnimJointAll skipped invalid anim_joints gobj=%p id=%u obj=%p anim_joints=%p anim_frame=%f\n",
+            (void*)gobj,
+            (gobj != NULL) ? gobj->id : 0,
+            (gobj != NULL) ? gobj->obj : NULL,
+            (void*)anim_joints,
+            anim_frame);
+        return;
+    }
+#endif
     
     gobj->anim_frame = anim_frame;
 

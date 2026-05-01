@@ -3,6 +3,11 @@
 #include <ef/effect.h>
 #include <reloc_data.h>
 
+#ifdef PORT
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
+#endif
+
 // // // // // // // // // // // //
 //                               //
 //       EXTERNAL VARIABLES      //
@@ -155,7 +160,7 @@ void wpNessPKThunderHeadSetDestroyTrails(GObj *weapon_gobj, sb32 is_destroy)
 // 0x8016ADF4
 void wpNessPKThunderTrailUpdatePositions(GObj *weapon_gobj)
 {
-    WPStruct *wp = wpGetStruct(weapon_gobj);
+    WPStruct *wp = (weapon_gobj != NULL) ? wpGetStruct(weapon_gobj) : NULL;
     FTStruct *fp = ftGetStruct(wp->owner_gobj);
 
     if (fp->player_num == wp->player_num)
@@ -354,11 +359,43 @@ sb32 wpNessPKThunderTrailProcUpdate(GObj *weapon_gobj)
     s32 trail_id;
     FTStruct *fp;
 
+#ifdef PORT
+    if ((weapon_gobj == NULL) || (wp == NULL) || (wp->owner_gobj == NULL))
+    {
+        if (rollback_crash_log_is_active())
+        {
+            rollback_crash_log_external("SSB64 rollback PKThunderTrail update invalid weapon=%p wp=%p owner=%p\n",
+                                        weapon_gobj,
+                                        wp,
+                                        (wp != NULL) ? wp->owner_gobj : NULL);
+        }
+        return TRUE;
+    }
+#endif
+
     if (wp->weapon_vars.pkthunder_trail.status & nWPNessPKThunderStatusDestroy)
     {
         return TRUE;
     }
     fp = ftGetStruct(wp->owner_gobj);
+
+#ifdef PORT
+    if (fp == NULL)
+    {
+        if (rollback_crash_log_is_active())
+        {
+            rollback_crash_log_external("SSB64 rollback PKThunderTrail update missing owner fighter weapon=%p owner=%p head=%p parent=%p trail_id=%d status=%d life=%d\n",
+                                        weapon_gobj,
+                                        wp->owner_gobj,
+                                        wp->weapon_vars.pkthunder_trail.head_gobj,
+                                        wp->weapon_vars.pkthunder_trail.parent_gobj,
+                                        wp->weapon_vars.pkthunder_trail.trail_id,
+                                        wp->weapon_vars.pkthunder_trail.status,
+                                        wp->lifetime);
+        }
+        return TRUE;
+    }
+#endif
 
     trail_id = (fp->passive_vars.ness.pkthunder_trail_id - (wp->weapon_vars.pkthunder_trail.trail_id * 2)) - 2;
 
@@ -417,8 +454,38 @@ GObj* wpNessPKThunderTrailMakeWeapon(GObj *head_gobj, Vec3f *pos, s32 trail_id)
 {
     GObj *trail_gobj;
     WPStruct *trail_wp;
-    WPStruct *head_wp = wpGetStruct(head_gobj);
+    WPStruct *head_wp = (head_gobj != NULL) ? wpGetStruct(head_gobj) : NULL;
     s32 i;
+
+#ifdef PORT
+    if ((head_gobj == NULL) || (head_wp == NULL))
+    {
+        if (rollback_crash_log_is_active())
+        {
+            rollback_crash_log_external("SSB64 rollback PKThunderTrail make invalid head=%p head_wp=%p pos=%p trail_id=%d\n",
+                                        head_gobj,
+                                        head_wp,
+                                        pos,
+                                        trail_id);
+        }
+        return NULL;
+    }
+    if (rollback_crash_log_is_active())
+    {
+        rollback_crash_log_external("SSB64 rollback PKThunderTrail make begin head=%p head_wp=%p head_kind=%d owner=%p parent=%p status=%d life=%d trail_id=%d pos=(%f,%f,%f)\n",
+                                    head_gobj,
+                                    head_wp,
+                                    head_wp->kind,
+                                    head_wp->owner_gobj,
+                                    (head_wp->kind == nWPKindPKThunderTrail) ? head_wp->weapon_vars.pkthunder_trail.parent_gobj : head_wp->weapon_vars.pkthunder.parent_gobj,
+                                    (head_wp->kind == nWPKindPKThunderTrail) ? head_wp->weapon_vars.pkthunder_trail.status : head_wp->weapon_vars.pkthunder.status,
+                                    head_wp->lifetime,
+                                    trail_id,
+                                    pos != NULL ? pos->x : 0.0F,
+                                    pos != NULL ? pos->y : 0.0F,
+                                    pos != NULL ? pos->z : 0.0F);
+    }
+#endif
 
     trail_gobj = wpManagerMakeWeapon(head_gobj, &dWPNessPKThunderTrailWeaponDesc, pos, WEAPON_FLAG_PARENT_WEAPON);
 
@@ -446,6 +513,21 @@ GObj* wpNessPKThunderTrailMakeWeapon(GObj *head_gobj, Vec3f *pos, s32 trail_id)
     {
         head_gobj = head_wp->weapon_vars.pkthunder_trail.head_gobj;
         head_wp = wpGetStruct(head_gobj);
+#ifdef PORT
+        if ((head_gobj == NULL) || (head_wp == NULL))
+        {
+            if (rollback_crash_log_is_active())
+            {
+                rollback_crash_log_external("SSB64 rollback PKThunderTrail make invalid resolved head original_parent=%p resolved_head=%p head_wp=%p trail=%p trail_id=%d\n",
+                                            trail_wp->weapon_vars.pkthunder_trail.parent_gobj,
+                                            head_gobj,
+                                            head_wp,
+                                            trail_gobj,
+                                            trail_id);
+            }
+            return trail_gobj;
+        }
+#endif
     }
     trail_wp->weapon_vars.pkthunder_trail.head_gobj = head_gobj;
 
@@ -453,6 +535,21 @@ GObj* wpNessPKThunderTrailMakeWeapon(GObj *head_gobj, Vec3f *pos, s32 trail_id)
     {
         head_wp->weapon_vars.pkthunder.trail_gobj[trail_id] = trail_gobj;
     }
+#ifdef PORT
+    if (rollback_crash_log_is_active())
+    {
+        rollback_crash_log_external("SSB64 rollback PKThunderTrail make end trail=%p trail_wp=%p owner=%p parent=%p head=%p status=%d life=%d group=%u trail_id=%d\n",
+                                    trail_gobj,
+                                    trail_wp,
+                                    trail_wp->owner_gobj,
+                                    trail_wp->weapon_vars.pkthunder_trail.parent_gobj,
+                                    trail_wp->weapon_vars.pkthunder_trail.head_gobj,
+                                    trail_wp->weapon_vars.pkthunder_trail.status,
+                                    trail_wp->lifetime,
+                                    trail_wp->group_id,
+                                    trail_id);
+    }
+#endif
     return trail_gobj;
 }
 

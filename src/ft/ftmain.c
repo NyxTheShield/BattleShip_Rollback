@@ -3472,14 +3472,54 @@ void ftMainSearchHitWeapon(GObj *fighter_gobj)
     Vec3f vec;
     FTDamageColl *damage_coll;
     FTAttackColl *ft_attack_coll;
+    GObj *next_weapon_gobj;
+    u32 weapon_visited;
     s32 unused1;
 
     fp = ftGetStruct(fighter_gobj);
     weapon_gobj = gGCCommonLinks[nGCCommonLinkIDWeapon];
+    weapon_visited = 0;
 
     while (weapon_gobj != NULL)
     {
+        if (weapon_visited++ >= 4096)
+        {
+#ifdef PORT
+            rollback_crash_log_external("SSB64 rollback hit-search: broke weapon walk after cap fighter=%p head=%p current=%p\n",
+                (void*)fighter_gobj,
+                (void*)gGCCommonLinks[nGCCommonLinkIDWeapon],
+                (void*)weapon_gobj);
+#endif
+            break;
+        }
+
+        next_weapon_gobj = weapon_gobj->link_next;
         wp = wpGetStruct(weapon_gobj);
+        if ((weapon_gobj->id != nGCCommonKindWeapon) ||
+            (weapon_gobj->link_id != nGCCommonLinkIDWeapon) ||
+            (weapon_gobj->obj_kind != nGCCommonAppendDObj) ||
+            (weapon_gobj->obj == NULL) ||
+            (wp == NULL))
+        {
+#ifdef PORT
+            rollback_crash_log_external("SSB64 rollback hit-search: skipped invalid weapon gobj=%p id=%u link=%u kind=%u obj=%p wp=%p next=%p prev=%p fighter=%p\n",
+                (void*)weapon_gobj,
+                weapon_gobj->id,
+                (unsigned)weapon_gobj->link_id,
+                (unsigned)weapon_gobj->obj_kind,
+                (void*)weapon_gobj->obj,
+                (void*)wp,
+                (void*)weapon_gobj->link_next,
+                (void*)weapon_gobj->link_prev,
+                (void*)fighter_gobj);
+#endif
+            if (next_weapon_gobj == weapon_gobj)
+            {
+                break;
+            }
+            weapon_gobj = next_weapon_gobj;
+            continue;
+        }
         wp_attack_coll = &wp->attack_coll;
 
         if ((fighter_gobj != wp->owner_gobj) && ((gSCManagerBattleState->is_team_battle != TRUE) || (gSCManagerBattleState->is_team_attack != FALSE) || (fp->team != wp->team)) && (wp_attack_coll->attack_state != nGMAttackStateOff))
@@ -3651,7 +3691,19 @@ void ftMainSearchHitWeapon(GObj *fighter_gobj)
             }
         }
     next_gobj:
-        weapon_gobj = weapon_gobj->link_next;
+        if (next_weapon_gobj == weapon_gobj)
+        {
+#ifdef PORT
+            rollback_crash_log_external("SSB64 rollback hit-search: broke weapon self-loop gobj=%p id=%u link=%u wp=%p fighter=%p\n",
+                (void*)weapon_gobj,
+                weapon_gobj->id,
+                (unsigned)weapon_gobj->link_id,
+                (void*)wp,
+                (void*)fighter_gobj);
+#endif
+            break;
+        }
+        weapon_gobj = next_weapon_gobj;
     }
 }
 

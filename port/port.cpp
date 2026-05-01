@@ -69,10 +69,49 @@ static void portSignalHandler(int sig)
 }
 
 static volatile LONG sMinidumpWritten = 0;
+static volatile LONG sDbgHelpInitialized = 0;
+
+static void portEnsureDbgHelp()
+{
+	if (InterlockedCompareExchange(&sDbgHelpInitialized, 1, 0) == 0) {
+		SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+		if (!SymInitialize(GetCurrentProcess(), nullptr, TRUE)) {
+			sDbgHelpInitialized = 0;
+		}
+	}
+}
 
 static void portResolveSymbol(void* addr, char* out, size_t cap)
 {
 	out[0] = '\0';
+	portEnsureDbgHelp();
+
+	char symbolBuffer[sizeof(SYMBOL_INFO) + MAX_SYM_NAME] = {0};
+	auto* symbol = reinterpret_cast<SYMBOL_INFO*>(symbolBuffer);
+	symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+	symbol->MaxNameLen = MAX_SYM_NAME;
+	DWORD64 displacement = 0;
+
+	if (SymFromAddr(GetCurrentProcess(), reinterpret_cast<DWORD64>(addr), &displacement, symbol)) {
+		IMAGEHLP_LINE64 line = {};
+		line.SizeOfStruct = sizeof(line);
+		DWORD lineDisplacement = 0;
+
+		if (SymGetLineFromAddr64(GetCurrentProcess(), reinterpret_cast<DWORD64>(addr), &lineDisplacement, &line)) {
+			std::snprintf(out, cap, "%s+0x%llx %s:%lu",
+			              symbol->Name,
+			              static_cast<unsigned long long>(displacement),
+			              line.FileName,
+			              line.LineNumber);
+			return;
+		}
+
+		std::snprintf(out, cap, "%s+0x%llx",
+		              symbol->Name,
+		              static_cast<unsigned long long>(displacement));
+		return;
+	}
+
 	HMODULE mod = nullptr;
 	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
 	                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -83,6 +122,41 @@ static void portResolveSymbol(void* addr, char* out, size_t cap)
 		modName = modName ? modName + 1 : modPath;
 		std::snprintf(out, cap, "%s+0x%llx", modName,
 		             (unsigned long long)((uintptr_t)addr - (uintptr_t)mod));
+	}
+}
+
+static void portLogRollbackExceptionContext(const char* prefix)
+{
+	rollback_log_external("SSB64 rollback native exception: %s context battle_frame=%u host_frame=%u resim_active=%d resim_start=%u resim_target=%u crash_log_active=%d\n",
+	                      prefix,
+	                      rollback_netplay_get_battle_frame(),
+	                      rollback_netplay_get_host_frame(),
+	                      rollback_netplay_is_resim_active(),
+	                      rollback_netplay_get_resim_start_frame(),
+	                      rollback_netplay_get_resim_target_frame(),
+	                      rollback_crash_log_is_active());
+	rollback_crash_log_external("SSB64 rollback native exception: %s context battle_frame=%u host_frame=%u resim_active=%d resim_start=%u resim_target=%u crash_log_active=%d\n",
+	                            prefix,
+	                            rollback_netplay_get_battle_frame(),
+	                            rollback_netplay_get_host_frame(),
+	                            rollback_netplay_is_resim_active(),
+	                            rollback_netplay_get_resim_start_frame(),
+	                            rollback_netplay_get_resim_target_frame(),
+	                            rollback_crash_log_is_active());
+}
+
+static void portLogRollbackStackToCrashLog(const char* prefix)
+{
+	void* frames[32];
+	WORD nframes = RtlCaptureStackBackTrace(0, 32, frames, nullptr);
+	for (WORD i = 0; i < nframes; i++) {
+		char fsym[768] = {0};
+		portResolveSymbol(frames[i], fsym, sizeof(fsym));
+		rollback_crash_log_external("SSB64 rollback native exception: %s stack[%02u] %p %s\n",
+		                            prefix,
+		                            i,
+		                            frames[i],
+		                            fsym[0] ? fsym : "(no sym)");
 	}
 }
 
@@ -128,6 +202,7 @@ static LONG CALLBACK portWindowsVectoredHandler(EXCEPTION_POINTERS* info)
 	             GetCurrentThreadId(), (unsigned)code, addr, sym[0] ? sym : "(no sym)");
 	rollback_crash_log_external("SSB64 rollback native exception: first-chance tid=%lu code=0x%08X addr=%p %s\n",
 	             GetCurrentThreadId(), (unsigned)code, addr, sym[0] ? sym : "(no sym)");
+	portLogRollbackExceptionContext("first-chance");
 	if (code == EXCEPTION_ACCESS_VIOLATION && info->ExceptionRecord->NumberParameters >= 2) {
 		const char* op = info->ExceptionRecord->ExceptionInformation[0] == 0 ? "read" :
 		                 info->ExceptionRecord->ExceptionInformation[0] == 1 ? "write" : "execute";
@@ -138,6 +213,7 @@ static LONG CALLBACK portWindowsVectoredHandler(EXCEPTION_POINTERS* info)
 		rollback_crash_log_external("SSB64 rollback native exception: AV %s at %p\n",
 		             op,
 		             (void*)info->ExceptionRecord->ExceptionInformation[1]);
+		portLogRollbackStackToCrashLog("first-chance");
 	}
 
 	void* frames[32];
@@ -185,6 +261,7 @@ static LONG WINAPI portWindowsCrashFilter(EXCEPTION_POINTERS* info)
 	             addr,
 	             modname[0] ? modname : "(unknown)",
 	             (unsigned long long)rva);
+	portLogRollbackExceptionContext("unhandled");
 	if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2) {
 		const char* op = er->ExceptionInformation[0] == 0 ? "read" :
 		                 er->ExceptionInformation[0] == 1 ? "write" :
@@ -196,6 +273,7 @@ static LONG WINAPI portWindowsCrashFilter(EXCEPTION_POINTERS* info)
 		rollback_crash_log_external("SSB64 rollback native exception: UNHANDLED AV %s at %p\n",
 		             op,
 		             (void*)er->ExceptionInformation[1]);
+		portLogRollbackStackToCrashLog("unhandled");
 	}
 #if defined(_M_X64) || defined(_M_AMD64)
 	const CONTEXT* c = info->ContextRecord;

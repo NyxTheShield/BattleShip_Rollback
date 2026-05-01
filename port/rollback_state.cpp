@@ -104,6 +104,7 @@ extern u32 gPortRollbackLBParticleTransformsAllocCount;
 
 extern void port_log(const char *fmt, ...);
 extern void rollback_crash_log_external(const char* fmt, ...);
+extern int rollback_crash_log_is_active(void);
 extern GObj* gGMCameraGObj;
 extern f32 gGMCameraPauseCameraEyeY;
 extern f32 gGMCameraPauseCameraEyeX;
@@ -115,7 +116,7 @@ namespace {
 
 constexpr std::size_t kRollbackMaxFighters = 4;
 constexpr std::size_t kRollbackMaxItems = 16;
-constexpr std::size_t kRollbackMaxWeapons = 32;
+constexpr std::size_t kRollbackMaxWeapons = 128;
 constexpr std::size_t kRollbackFighterJointSlots = FTPARTS_JOINT_NUM_MAX;
 constexpr std::size_t kRollbackMaxFighterDObjs = 128;
 constexpr std::size_t kRollbackMaxObjectDObjs = 32;
@@ -143,6 +144,18 @@ constexpr std::size_t kRollbackMaxLBParticleGenerators = 64;
 constexpr std::size_t kRollbackMaxLBParticleTransforms = 256;
 constexpr std::uint64_t kRollbackHashOffset = 14695981039346656037ull;
 constexpr std::uint64_t kRollbackHashPrime = 1099511628211ull;
+
+const char* rollback_weapon_kind_name(std::int32_t kind)
+{
+    switch (kind) {
+    case nWPKindPKThunderHead: return "PKThunderHead";
+    case nWPKindPKThunderTrail: return "PKThunderTrail";
+    case nWPKindPKFire: return "PKFire";
+    case nWPKindEggThrow: return "EggThrow";
+    case nWPKindYoshiStar: return "YoshiStar";
+    default: return "Weapon";
+    }
+}
 
 } // namespace
 
@@ -310,6 +323,127 @@ struct RollbackSnapshot {
 
 namespace {
 
+bool rollback_is_gobj_in_free_list(GObj* gobj);
+
+template <std::size_t MaxObjects>
+void rollback_log_weapon_snapshot(const char* label, std::uint32_t frame, GObj* const (&gobjs)[MaxObjects], std::uint32_t object_count)
+{
+    if (!rollback_crash_log_is_active()) {
+        return;
+    }
+
+    bool has_pkthunder = false;
+    for (std::uint32_t object_index = 0; object_index < object_count; object_index++) {
+        GObj* gobj = gobjs[object_index];
+        WPStruct* wp = (gobj != nullptr) ? static_cast<WPStruct*>(gobj->user_data.p) : nullptr;
+
+        if (wp != nullptr && (wp->kind == nWPKindPKThunderHead || wp->kind == nWPKindPKThunderTrail)) {
+            has_pkthunder = true;
+            break;
+        }
+    }
+
+    if (!has_pkthunder && !rollback_crash_log_is_active()) {
+        return;
+    }
+
+    rollback_crash_log_external("SSB64 rollback weapon snapshot %s frame=%u count=%u active_head=%p active_tail=%p\n",
+                                label,
+                                frame,
+                                object_count,
+                                gGCCommonLinks[nGCCommonLinkIDWeapon],
+                                sGCCommonLinks[nGCCommonLinkIDWeapon]);
+
+    const std::uint32_t log_count = (object_count < 12) ? object_count : 12;
+    for (std::uint32_t object_index = 0; object_index < log_count; object_index++) {
+        GObj* gobj = gobjs[object_index];
+        WPStruct* wp = (gobj != nullptr) ? static_cast<WPStruct*>(gobj->user_data.p) : nullptr;
+        DObj* dobj = (gobj != nullptr) ? static_cast<DObj*>(gobj->obj) : nullptr;
+        const int kind = (wp != nullptr) ? wp->kind : -1;
+        const int status = (wp != nullptr && kind == nWPKindPKThunderHead) ? wp->weapon_vars.pkthunder.status :
+                           (wp != nullptr && kind == nWPKindPKThunderTrail) ? wp->weapon_vars.pkthunder_trail.status : -1;
+        GObj* parent = (wp != nullptr && kind == nWPKindPKThunderHead) ? wp->weapon_vars.pkthunder.parent_gobj :
+                       (wp != nullptr && kind == nWPKindPKThunderTrail) ? wp->weapon_vars.pkthunder_trail.parent_gobj : nullptr;
+        GObj* head = (wp != nullptr && kind == nWPKindPKThunderTrail) ? wp->weapon_vars.pkthunder_trail.head_gobj : nullptr;
+
+        rollback_crash_log_external("SSB64 rollback weapon snapshot %s[%u] gobj=%p id=%u obj_kind=%u obj=%p wp=%p kind=%d/%s owner=%p parent=%p head=%p status=%d life=%d group=%u next=%p prev=%p dobj_parent=%p pos=(%f,%f,%f)\n",
+                                    label,
+                                    object_index,
+                                    gobj,
+                                    gobj != nullptr ? gobj->id : 0,
+                                    gobj != nullptr ? static_cast<unsigned>(gobj->obj_kind) : 0,
+                                    gobj != nullptr ? gobj->obj : nullptr,
+                                    wp,
+                                    kind,
+                                    rollback_weapon_kind_name(kind),
+                                    wp != nullptr ? wp->owner_gobj : nullptr,
+                                    parent,
+                                    head,
+                                    status,
+                                    wp != nullptr ? wp->lifetime : -1,
+                                    wp != nullptr ? wp->group_id : 0,
+                                    gobj != nullptr ? gobj->link_next : nullptr,
+                                    gobj != nullptr ? gobj->link_prev : nullptr,
+                                    dobj != nullptr ? dobj->parent : nullptr,
+                                    dobj != nullptr ? dobj->translate.vec.f.x : 0.0F,
+                                    dobj != nullptr ? dobj->translate.vec.f.y : 0.0F,
+                                    dobj != nullptr ? dobj->translate.vec.f.z : 0.0F);
+    }
+}
+
+void rollback_log_weapon_active_chain(const char* label, std::uint32_t frame)
+{
+    if (!rollback_crash_log_is_active()) {
+        return;
+    }
+
+    rollback_crash_log_external("SSB64 rollback weapon chain %s frame=%u active_head=%p active_tail=%p\n",
+                                label,
+                                frame,
+                                gGCCommonLinks[nGCCommonLinkIDWeapon],
+                                sGCCommonLinks[nGCCommonLinkIDWeapon]);
+
+    GObj* current_gobj = gGCCommonLinks[nGCCommonLinkIDWeapon];
+    for (std::uint32_t index = 0; current_gobj != nullptr && index < 16; index++) {
+        WPStruct* wp = wpGetStruct(current_gobj);
+        DObj* dobj = (current_gobj->obj_kind == nGCCommonAppendDObj) ? DObjGetStruct(current_gobj) : nullptr;
+        const int kind = (wp != nullptr) ? wp->kind : -1;
+        const int status = (wp != nullptr && kind == nWPKindPKThunderHead) ? wp->weapon_vars.pkthunder.status :
+                           (wp != nullptr && kind == nWPKindPKThunderTrail) ? wp->weapon_vars.pkthunder_trail.status : -1;
+        GObj* parent = (wp != nullptr && kind == nWPKindPKThunderHead) ? wp->weapon_vars.pkthunder.parent_gobj :
+                       (wp != nullptr && kind == nWPKindPKThunderTrail) ? wp->weapon_vars.pkthunder_trail.parent_gobj : nullptr;
+        GObj* head = (wp != nullptr && kind == nWPKindPKThunderTrail) ? wp->weapon_vars.pkthunder_trail.head_gobj : nullptr;
+
+        rollback_crash_log_external("SSB64 rollback weapon chain %s[%u] gobj=%p id=%u obj_kind=%u obj=%p wp=%p kind=%d/%s owner=%p parent=%p head=%p status=%d life=%d group=%u next=%p prev=%p self_next=%d free=%d pos=(%f,%f,%f)\n",
+                                    label,
+                                    index,
+                                    current_gobj,
+                                    current_gobj->id,
+                                    static_cast<unsigned>(current_gobj->obj_kind),
+                                    current_gobj->obj,
+                                    wp,
+                                    kind,
+                                    rollback_weapon_kind_name(kind),
+                                    wp != nullptr ? wp->owner_gobj : nullptr,
+                                    parent,
+                                    head,
+                                    status,
+                                    wp != nullptr ? wp->lifetime : -1,
+                                    wp != nullptr ? wp->group_id : 0,
+                                    current_gobj->link_next,
+                                    current_gobj->link_prev,
+                                    current_gobj->link_next == current_gobj,
+                                    rollback_is_gobj_in_free_list(current_gobj),
+                                    dobj != nullptr ? dobj->translate.vec.f.x : 0.0F,
+                                    dobj != nullptr ? dobj->translate.vec.f.y : 0.0F,
+                                    dobj != nullptr ? dobj->translate.vec.f.z : 0.0F);
+        if (current_gobj->link_next == current_gobj) {
+            break;
+        }
+        current_gobj = current_gobj->link_next;
+    }
+}
+
 template <std::size_t MaxObjects, typename State, typename Getter>
 std::uint32_t rollback_capture_objects(
     std::int32_t link_id,
@@ -347,6 +481,38 @@ bool rollback_matches_object_list(std::int32_t link_id, GObj* const (&gobjs)[Max
         object_index++;
     }
     return current_gobj == nullptr && object_index == object_count;
+}
+
+template <std::size_t MaxObjects>
+void rollback_log_object_list_mismatch(const char* label, std::int32_t link_id, GObj* const (&gobjs)[MaxObjects], std::uint32_t object_count)
+{
+    std::uint32_t object_index = 0;
+    GObj* current_gobj = gGCCommonLinks[link_id];
+
+    while (current_gobj != nullptr && object_index < object_count) {
+        if (current_gobj != gobjs[object_index]) {
+            rollback_crash_log_external("SSB64 rollback load: %s list mismatch index=%u expected=%p actual=%p actual_id=%u actual_obj_kind=%u actual_next=%p actual_prev=%p expected_id=%u expected_obj_kind=%u\n",
+                                        label,
+                                        object_index,
+                                        gobjs[object_index],
+                                        current_gobj,
+                                        current_gobj->id,
+                                        static_cast<unsigned>(current_gobj->obj_kind),
+                                        current_gobj->link_next,
+                                        current_gobj->link_prev,
+                                        gobjs[object_index] != nullptr ? gobjs[object_index]->id : 0,
+                                        gobjs[object_index] != nullptr ? static_cast<unsigned>(gobjs[object_index]->obj_kind) : 0);
+            return;
+        }
+        current_gobj = current_gobj->link_next;
+        object_index++;
+    }
+
+    rollback_crash_log_external("SSB64 rollback load: %s list length mismatch expected_count=%u matched=%u actual_next=%p\n",
+                                label,
+                                object_count,
+                                object_index,
+                                current_gobj);
 }
 
 template <std::size_t MaxObjects>
@@ -421,6 +587,35 @@ bool rollback_restore_gobjs(GObj* const (&gobjs)[MaxObjects], GObj const (&gobj_
         }
         *gobjs[object_index] = gobj_states[object_index];
     }
+    return true;
+}
+
+template <std::size_t MaxObjects>
+bool rollback_relink_common_object_list(std::int32_t link_id, GObj* const (&gobjs)[MaxObjects], std::uint32_t object_count)
+{
+    if (link_id < 0 || link_id >= GC_COMMON_MAX_LINKS) {
+        return false;
+    }
+
+    if (object_count == 0) {
+        gGCCommonLinks[link_id] = nullptr;
+        sGCCommonLinks[link_id] = nullptr;
+        return true;
+    }
+
+    for (std::uint32_t object_index = 0; object_index < object_count; object_index++) {
+        GObj* gobj = gobjs[object_index];
+
+        if (gobj == nullptr) {
+            return false;
+        }
+        gobj->link_id = link_id;
+        gobj->link_prev = (object_index > 0) ? gobjs[object_index - 1] : nullptr;
+        gobj->link_next = (object_index + 1 < object_count) ? gobjs[object_index + 1] : nullptr;
+    }
+
+    gGCCommonLinks[link_id] = gobjs[0];
+    sGCCommonLinks[link_id] = gobjs[object_count - 1];
     return true;
 }
 
@@ -688,6 +883,198 @@ bool rollback_is_gobj_in_free_list(GObj* gobj)
     return false;
 }
 
+bool rollback_is_gobj_in_active_common_lists(GObj* gobj)
+{
+    if (gobj == nullptr) {
+        return false;
+    }
+
+    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
+        std::size_t visited = 0;
+
+        for (GObj* active_gobj = gGCCommonLinks[link_id];
+             active_gobj != nullptr && visited < 4096;
+             active_gobj = active_gobj->link_next, visited++) {
+            if (active_gobj == gobj) {
+                return true;
+            }
+            if (active_gobj->link_next == active_gobj) {
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+std::uint32_t rollback_count_active_common_gobjs()
+{
+    std::uint32_t active_count = 0;
+
+    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
+        std::size_t visited = 0;
+
+        for (GObj* active_gobj = gGCCommonLinks[link_id];
+             active_gobj != nullptr && visited < 4096;
+             active_gobj = active_gobj->link_next, visited++) {
+            active_count++;
+            if (active_gobj->link_next == active_gobj) {
+                break;
+            }
+        }
+    }
+    return active_count;
+}
+
+void rollback_force_empty_common_free_list(const char* reason)
+{
+    sGCCommonHead = nullptr;
+    const std::uint32_t active_count = rollback_count_active_common_gobjs();
+    sGCCommonsActiveNum = active_count;
+
+    if (rollback_crash_log_is_active()) {
+        rollback_crash_log_external("SSB64 rollback load: forced empty GObj free list reason=%s active=%u setup_pool=%p setup_count=%u setup_size=%u\n",
+                                    reason,
+                                    active_count,
+                                    gPortRollbackGCSetup.gobjs,
+                                    gPortRollbackGCSetup.gobjs_num,
+                                    gPortRollbackGCSetup.gobj_size);
+    }
+}
+
+void rollback_rebuild_common_free_list_excluding_active()
+{
+    void* gobj_pool = gPortRollbackGCSetup.gobjs;
+    const std::size_t gobj_stride = gPortRollbackGCSetup.gobj_size;
+    const std::size_t gobj_count = gPortRollbackGCSetup.gobjs_num;
+
+    if (gobj_pool == nullptr || gobj_stride < sizeof(GObj) || gobj_count == 0) {
+        rollback_force_empty_common_free_list("invalid-setup-pool");
+        return;
+    }
+
+    GObj* free_head = nullptr;
+    std::uint32_t free_count = 0;
+    auto* bytes = static_cast<unsigned char*>(gobj_pool);
+
+    for (std::size_t gobj_index = 0; gobj_index < gobj_count; gobj_index++) {
+        GObj* gobj = reinterpret_cast<GObj*>(bytes + (gobj_stride * gobj_index));
+
+        if (!rollback_is_gobj_in_active_common_lists(gobj)) {
+            gobj->link_prev = nullptr;
+            gobj->link_next = free_head;
+            free_head = gobj;
+            free_count++;
+        }
+    }
+
+    sGCCommonHead = free_head;
+    const std::uint32_t active_count = rollback_count_active_common_gobjs();
+    sGCCommonsActiveNum = active_count;
+
+    if (rollback_crash_log_is_active()) {
+        rollback_crash_log_external("SSB64 rollback load: rebuilt GObj free list active=%u free=%u total=%zu stride=%zu head=%p\n",
+                                    active_count,
+                                    free_count,
+                                    gobj_count,
+                                    gobj_stride,
+                                    sGCCommonHead);
+    }
+}
+
+bool rollback_dobj_tree_contains(DObj* root_dobj, DObj* target_dobj, std::uint32_t* visited_count)
+{
+    for (DObj* current_dobj = root_dobj;
+         current_dobj != nullptr && *visited_count < 4096;
+         current_dobj = current_dobj->sib_next) {
+        (*visited_count)++;
+
+        if (current_dobj == target_dobj) {
+            return true;
+        }
+        if (current_dobj->child != nullptr &&
+            rollback_dobj_tree_contains(current_dobj->child, target_dobj, visited_count)) {
+            return true;
+        }
+        if (current_dobj->sib_next == current_dobj) {
+            break;
+        }
+    }
+    return false;
+}
+
+bool rollback_is_dobj_in_active_gobj_trees(DObj* dobj)
+{
+    if (dobj == nullptr) {
+        return false;
+    }
+
+    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
+        std::size_t visited_gobjs = 0;
+
+        for (GObj* active_gobj = gGCCommonLinks[link_id];
+             active_gobj != nullptr && visited_gobjs < 4096;
+             active_gobj = active_gobj->link_next, visited_gobjs++) {
+            if (active_gobj->obj_kind == nGCCommonAppendDObj && active_gobj->obj != nullptr) {
+                std::uint32_t visited_dobjs = 0;
+
+                if (rollback_dobj_tree_contains(DObjGetStruct(active_gobj), dobj, &visited_dobjs)) {
+                    return true;
+                }
+            }
+            if (active_gobj->link_next == active_gobj) {
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+void rollback_rebuild_dobj_free_list_excluding_active()
+{
+    void* dobj_pool = gPortRollbackGCSetup.dobjs;
+    const std::size_t dobj_stride = gPortRollbackGCSetup.dobj_size;
+    const std::size_t dobj_count = gPortRollbackGCSetup.dobjs_num;
+
+    if (dobj_pool == nullptr || dobj_stride < sizeof(DObj) || dobj_count == 0) {
+        sGCDrawHead = nullptr;
+        sGCDrawsActiveNum = 0;
+
+        if (rollback_crash_log_is_active()) {
+            rollback_crash_log_external("SSB64 rollback load: forced empty DObj free list reason=invalid-setup-pool pool=%p count=%zu stride=%zu\n",
+                                        dobj_pool,
+                                        dobj_count,
+                                        dobj_stride);
+        }
+        return;
+    }
+
+    DObj* free_head = nullptr;
+    std::uint32_t free_count = 0;
+    auto* bytes = static_cast<unsigned char*>(dobj_pool);
+
+    for (std::size_t dobj_index = 0; dobj_index < dobj_count; dobj_index++) {
+        DObj* dobj = reinterpret_cast<DObj*>(bytes + (dobj_stride * dobj_index));
+
+        if (!rollback_is_dobj_in_active_gobj_trees(dobj)) {
+            dobj->alloc_free = free_head;
+            free_head = dobj;
+            free_count++;
+        }
+    }
+
+    sGCDrawHead = free_head;
+    sGCDrawsActiveNum = static_cast<u32>(dobj_count - free_count);
+
+    if (rollback_crash_log_is_active()) {
+        rollback_crash_log_external("SSB64 rollback load: rebuilt DObj free list active=%u free=%u total=%zu stride=%zu head=%p\n",
+                                    sGCDrawsActiveNum,
+                                    free_count,
+                                    dobj_count,
+                                    dobj_stride,
+                                    sGCDrawHead);
+    }
+}
+
 void rollback_sanitize_active_gobj_lists()
 {
     for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
@@ -696,7 +1083,24 @@ void rollback_sanitize_active_gobj_lists()
         std::size_t visited = 0;
 
         while (current_gobj != nullptr && visited < 4096) {
-            if (current_gobj->link_next == current_gobj || rollback_is_gobj_in_free_list(current_gobj)) {
+            const bool is_authoritative_rollback_list =
+                (link_id == nGCCommonLinkIDFighter) ||
+                (link_id == nGCCommonLinkIDItem) ||
+                (link_id == nGCCommonLinkIDWeapon);
+            if (current_gobj->link_next == current_gobj ||
+                current_gobj->link_id != link_id ||
+                (!is_authoritative_rollback_list && rollback_is_gobj_in_free_list(current_gobj))) {
+                if (rollback_crash_log_is_active()) {
+                    rollback_crash_log_external("SSB64 rollback load: sanitized common link=%zu current=%p id=%u current_link=%u prev=%p next=%p reason=%s\n",
+                                                link_id,
+                                                current_gobj,
+                                                current_gobj->id,
+                                                static_cast<unsigned>(current_gobj->link_id),
+                                                previous_gobj,
+                                                current_gobj->link_next,
+                                                (current_gobj->link_next == current_gobj) ? "self-loop" :
+                                                (current_gobj->link_id != link_id) ? "link-mismatch" : "free-list-member");
+                }
                 if (previous_gobj != nullptr) {
                     previous_gobj->link_next = nullptr;
                     sGCCommonLinks[link_id] = previous_gobj;
@@ -720,7 +1124,20 @@ void rollback_sanitize_active_gobj_lists()
         std::size_t visited = 0;
 
         while (current_gobj != nullptr && visited < 4096) {
-            if (current_gobj->dl_link_next == current_gobj || rollback_is_gobj_in_free_list(current_gobj)) {
+            if (current_gobj->dl_link_next == current_gobj ||
+                current_gobj->dl_link_id != dl_link_id ||
+                rollback_is_gobj_in_free_list(current_gobj)) {
+                if (rollback_crash_log_is_active()) {
+                    rollback_crash_log_external("SSB64 rollback load: sanitized dl link=%zu current=%p id=%u current_dl=%u prev=%p next=%p reason=%s\n",
+                                                dl_link_id,
+                                                current_gobj,
+                                                current_gobj->id,
+                                                static_cast<unsigned>(current_gobj->dl_link_id),
+                                                previous_gobj,
+                                                current_gobj->dl_link_next,
+                                                (current_gobj->dl_link_next == current_gobj) ? "self-loop" :
+                                                (current_gobj->dl_link_id != dl_link_id) ? "dl-mismatch" : "free-list-member");
+                }
                 if (previous_gobj != nullptr) {
                     previous_gobj->dl_link_next = nullptr;
                     sGCCommonDLLinks[dl_link_id] = previous_gobj;
@@ -1301,6 +1718,8 @@ bool rollback_save_state(std::uint32_t frame, RollbackSnapshot* snapshot)
         snapshot->weapon_gobjs,
         snapshot->weapons,
         [](GObj* weapon_gobj) { return wpGetStruct(weapon_gobj); });
+    rollback_log_weapon_active_chain("save-active-chain", frame);
+    rollback_log_weapon_snapshot("save-captured", frame, snapshot->weapon_gobjs, snapshot->weapon_count);
 
     rollback_capture_gobjs(snapshot->fighter_gobjs, snapshot->fighter_gobj_states, snapshot->fighter_count);
     rollback_capture_gobjs(snapshot->item_gobjs, snapshot->item_gobj_states, snapshot->item_count);
@@ -1331,16 +1750,17 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
         return false;
     }
     rollback_restore_allocator_state(&snapshot->allocators);
-    rollback_sanitize_active_gobj_lists();
-    rollback_rebuild_process_priority_queues();
-    rollback_prune_extra_objects(nGCCommonLinkIDWeapon, snapshot->weapon_gobjs, snapshot->weapon_count, wpMainDestroyWeapon);
-    rollback_prune_extra_objects(nGCCommonLinkIDItem, snapshot->item_gobjs, snapshot->item_count, itMainDestroyItem);
 
-    if (!rollback_matches_object_list(nGCCommonLinkIDFighter, snapshot->fighter_gobjs, snapshot->fighter_count) ||
-        !rollback_matches_object_list(nGCCommonLinkIDItem, snapshot->item_gobjs, snapshot->item_count) ||
-        !rollback_matches_object_list(nGCCommonLinkIDWeapon, snapshot->weapon_gobjs, snapshot->weapon_count)) {
-        return false;
+    if (!rollback_matches_object_list(nGCCommonLinkIDFighter, snapshot->fighter_gobjs, snapshot->fighter_count)) {
+        rollback_log_object_list_mismatch("fighter pre-restore", nGCCommonLinkIDFighter, snapshot->fighter_gobjs, snapshot->fighter_count);
     }
+    if (!rollback_matches_object_list(nGCCommonLinkIDItem, snapshot->item_gobjs, snapshot->item_count)) {
+        rollback_log_object_list_mismatch("item pre-restore", nGCCommonLinkIDItem, snapshot->item_gobjs, snapshot->item_count);
+    }
+    if (!rollback_matches_object_list(nGCCommonLinkIDWeapon, snapshot->weapon_gobjs, snapshot->weapon_count)) {
+        rollback_log_object_list_mismatch("weapon pre-restore", nGCCommonLinkIDWeapon, snapshot->weapon_gobjs, snapshot->weapon_count);
+    }
+    rollback_log_weapon_snapshot("load-snapshot-before", snapshot->frame_number, snapshot->weapon_gobjs, snapshot->weapon_count);
 
     syUtilsSetRandomSeed(snapshot->random_seed);
     *gSCManagerBattleState = snapshot->battle_state;
@@ -1365,39 +1785,60 @@ bool rollback_load_state(const RollbackSnapshot* snapshot)
     gGMCameraStruct = snapshot->gm_camera_struct;
     gGRCommonStruct = snapshot->ground_common_struct;
 
-    const bool restored =
-        rollback_restore_gobjs(snapshot->fighter_gobjs, snapshot->fighter_gobj_states, snapshot->fighter_count) &&
-        rollback_restore_gobjs(snapshot->item_gobjs, snapshot->item_gobj_states, snapshot->item_count) &&
-        rollback_restore_gobjs(snapshot->weapon_gobjs, snapshot->weapon_gobj_states, snapshot->weapon_count) &&
-        rollback_restore_gobj_processes_all(snapshot->fighter_process_states, snapshot->fighter_count) &&
-        rollback_restore_gobj_processes_all(snapshot->item_process_states, snapshot->item_count) &&
-        rollback_restore_gobj_processes_all(snapshot->weapon_process_states, snapshot->weapon_count) &&
-        rollback_restore_objects(
-            nGCCommonLinkIDFighter,
-            snapshot->fighter_gobjs,
-            snapshot->fighters,
-            snapshot->fighter_count,
-            [](GObj* fighter_gobj) { return ftGetStruct(fighter_gobj); }) &&
-        rollback_restore_objects(
-            nGCCommonLinkIDItem,
-            snapshot->item_gobjs,
-            snapshot->items,
-            snapshot->item_count,
-            [](GObj* item_gobj) { return itGetStruct(item_gobj); }) &&
-        rollback_restore_objects(
-            nGCCommonLinkIDWeapon,
-            snapshot->weapon_gobjs,
-            snapshot->weapons,
-            snapshot->weapon_count,
-            [](GObj* weapon_gobj) { return wpGetStruct(weapon_gobj); }) &&
-        rollback_restore_fighter_dobjs(snapshot) &&
-        rollback_restore_object_dobj_trees(snapshot->item_dobj_counts, snapshot->item_dobjs, snapshot->item_dobj_states, snapshot->item_dobj_extra_states, snapshot->item_count) &&
-        rollback_restore_object_dobj_trees(snapshot->weapon_dobj_counts, snapshot->weapon_dobjs, snapshot->weapon_dobj_states, snapshot->weapon_dobj_extra_states, snapshot->weapon_count);
+    bool restored = true;
+
+    restored = restored && rollback_restore_gobjs(snapshot->fighter_gobjs, snapshot->fighter_gobj_states, snapshot->fighter_count);
+    restored = restored && rollback_restore_gobjs(snapshot->item_gobjs, snapshot->item_gobj_states, snapshot->item_count);
+    restored = restored && rollback_restore_gobjs(snapshot->weapon_gobjs, snapshot->weapon_gobj_states, snapshot->weapon_count);
+    restored = restored && rollback_relink_common_object_list(nGCCommonLinkIDFighter, snapshot->fighter_gobjs, snapshot->fighter_count);
+    restored = restored && rollback_relink_common_object_list(nGCCommonLinkIDItem, snapshot->item_gobjs, snapshot->item_count);
+    restored = restored && rollback_relink_common_object_list(nGCCommonLinkIDWeapon, snapshot->weapon_gobjs, snapshot->weapon_count);
+    rollback_log_weapon_snapshot("load-after-relink", snapshot->frame_number, snapshot->weapon_gobjs, snapshot->weapon_count);
+    restored = restored && rollback_restore_gobj_processes_all(snapshot->fighter_process_states, snapshot->fighter_count);
+    restored = restored && rollback_restore_gobj_processes_all(snapshot->item_process_states, snapshot->item_count);
+    restored = restored && rollback_restore_gobj_processes_all(snapshot->weapon_process_states, snapshot->weapon_count);
+    restored = restored && rollback_restore_objects(
+        nGCCommonLinkIDFighter,
+        snapshot->fighter_gobjs,
+        snapshot->fighters,
+        snapshot->fighter_count,
+        [](GObj* fighter_gobj) { return ftGetStruct(fighter_gobj); });
+    restored = restored && rollback_restore_objects(
+        nGCCommonLinkIDItem,
+        snapshot->item_gobjs,
+        snapshot->items,
+        snapshot->item_count,
+        [](GObj* item_gobj) { return itGetStruct(item_gobj); });
+    restored = restored && rollback_restore_objects(
+        nGCCommonLinkIDWeapon,
+        snapshot->weapon_gobjs,
+        snapshot->weapons,
+        snapshot->weapon_count,
+        [](GObj* weapon_gobj) { return wpGetStruct(weapon_gobj); });
+    restored = restored && rollback_restore_fighter_dobjs(snapshot);
+    restored = restored && rollback_restore_object_dobj_trees(snapshot->item_dobj_counts, snapshot->item_dobjs, snapshot->item_dobj_states, snapshot->item_dobj_extra_states, snapshot->item_count);
+    restored = restored && rollback_restore_object_dobj_trees(snapshot->weapon_dobj_counts, snapshot->weapon_dobjs, snapshot->weapon_dobj_states, snapshot->weapon_dobj_extra_states, snapshot->weapon_count);
 
     if (restored) {
+        rollback_log_weapon_active_chain("load-before-final-relink", snapshot->frame_number);
+        restored = restored && rollback_relink_common_object_list(nGCCommonLinkIDFighter, snapshot->fighter_gobjs, snapshot->fighter_count);
+        restored = restored && rollback_relink_common_object_list(nGCCommonLinkIDItem, snapshot->item_gobjs, snapshot->item_count);
+        restored = restored && rollback_relink_common_object_list(nGCCommonLinkIDWeapon, snapshot->weapon_gobjs, snapshot->weapon_count);
+        rollback_log_weapon_snapshot("load-after-final-relink", snapshot->frame_number, snapshot->weapon_gobjs, snapshot->weapon_count);
+        rollback_log_weapon_active_chain("load-after-final-relink", snapshot->frame_number);
         rollback_sanitize_active_gobj_lists();
+        rollback_rebuild_common_free_list_excluding_active();
+        rollback_rebuild_dobj_free_list_excluding_active();
+        rollback_log_weapon_snapshot("load-after-sanitize", snapshot->frame_number, snapshot->weapon_gobjs, snapshot->weapon_count);
+        rollback_log_weapon_active_chain("load-after-sanitize", snapshot->frame_number);
         rollback_rebuild_process_priority_queues();
         rollback_repair_camera_process();
+    } else {
+        rollback_crash_log_external("SSB64 rollback load: restore failed frame=%u fighters=%u items=%u weapons=%u\n",
+                                    snapshot->frame_number,
+                                    snapshot->fighter_count,
+                                    snapshot->item_count,
+                                    snapshot->weapon_count);
     }
     return restored;
 }
