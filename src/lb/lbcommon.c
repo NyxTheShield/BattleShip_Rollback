@@ -1827,6 +1827,22 @@ sb32 func_ovl0_800C9F30(Mtx *mtx, DObj *dobj, Gfx **dls)
 sb32 func_ovl0_800C9F70(Mtx *mtx, DObj *dobj, Gfx **dls)
 {
     DObj *attach_dobj = dobj->user_data.p;
+
+#ifdef PORT
+    if ((attach_dobj == NULL) || (attach_dobj->parent_gobj == NULL))
+    {
+        if (rollback_crash_log_is_active() != 0)
+        {
+            rollback_crash_log_external("DOBJ attach bad d=%p a=%p pg=%p\n",
+                                        (void*)dobj,
+                                        (void*)attach_dobj,
+                                        (attach_dobj != NULL) ? (void*)attach_dobj->parent_gobj : NULL);
+        }
+        syMatrixTra(mtx, 0.0F, 0.0F, 0.0F);
+        return 0;
+    }
+#endif
+
     FTStruct *fp = ftGetStruct(attach_dobj->parent_gobj);
     Mtx44f f;
     
