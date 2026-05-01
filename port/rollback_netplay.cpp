@@ -1420,6 +1420,15 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                 sRollbackNetplay.stress_test_next_target < sRollbackNetplay.playback_frames.size()) {
                 const std::uint32_t stress_target = sRollbackNetplay.stress_test_next_target;
                 sRollbackNetplay.stress_test_next_target += sRollbackNetplay.stress_test_interval;
+
+                if (stress_target + 1 >= sRollbackNetplay.playback_frames.size()) {
+                    sRollbackNetplay.stress_test_enabled = false;
+                    rollback_log("SSB64 rollback stress: complete before terminal frame target=%u frames=%zu\n",
+                                 stress_target,
+                                 sRollbackNetplay.playback_frames.size());
+                    return;
+                }
+
                 sRollbackNetplay.resim_test_window = sRollbackNetplay.stress_test_window;
 
                 rollback_log("SSB64 rollback stress: rewind target=%u window=%u next=%u\n",
