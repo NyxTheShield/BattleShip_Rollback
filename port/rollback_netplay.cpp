@@ -115,7 +115,7 @@ struct RollbackReplayHeader {
 };
 
 constexpr char kRollbackReplayMagic[8] = {'B', 'S', 'R', 'P', 'L', 'Y', '1', '\0'};
-constexpr std::uint32_t kRollbackReplayVersion = 13;
+constexpr std::uint32_t kRollbackReplayVersion = 14;
 constexpr std::uint32_t kRollbackReplayStageDreamLand = 6;
 constexpr std::uint32_t kRollbackDefaultP1Character = 9;
 constexpr std::uint32_t kRollbackDefaultP2Character = 6;
@@ -781,7 +781,7 @@ bool rollback_start_resim_test(std::uint32_t target_frame)
             rollback_trace_state(start_frame, &loaded_trace)) {
             const RollbackReplayFrame& expected_start_frame = sRollbackNetplay.playback_frames[start_frame];
             loaded_snapshot_matches_replay = (loaded_hash.state == expected_start_frame.hash.state);
-            rollback_log("SSB64 rollback resim: loaded snapshot check frame=%u expected=0x%016llx actual=0x%016llx battle_expected=0x%016llx battle_actual=0x%016llx counts_expected f/i/w=%u/%u/%u counts_actual f/i/w=%u/%u/%u seed_expected=%d seed_actual=%d match=%d\n",
+            rollback_log("SSB64 rollback resim: loaded snapshot check frame=%u expected=0x%016llx actual=0x%016llx battle_expected=0x%016llx battle_actual=0x%016llx counts_expected f/i/w=%u/%u/%u counts_actual f/i/w=%u/%u/%u seed_expected=%d seed_actual=%d i0_expected=0x%016llx i0_actual=0x%016llx w0_expected=0x%016llx w0_actual=0x%016llx match=%d\n",
                          start_frame,
                          static_cast<unsigned long long>(expected_start_frame.hash.state),
                          static_cast<unsigned long long>(loaded_hash.state),
@@ -795,6 +795,10 @@ bool rollback_start_resim_test(std::uint32_t target_frame)
                          loaded_hash.weapon_count,
                          expected_start_frame.trace.random_seed,
                          loaded_trace.random_seed,
+                         static_cast<unsigned long long>(expected_start_frame.hash.items[0]),
+                         static_cast<unsigned long long>(loaded_hash.items[0]),
+                         static_cast<unsigned long long>(expected_start_frame.hash.weapons[0]),
+                         static_cast<unsigned long long>(loaded_hash.weapons[0]),
                          loaded_snapshot_matches_replay ? 1 : 0);
             rollback_log_trace_diff(expected_start_frame.trace, loaded_trace);
         }
@@ -1336,6 +1340,8 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                     expected_hash.fighters[1] == state_hash.fighters[1] &&
                     expected_hash.fighters[2] == state_hash.fighters[2] &&
                     expected_hash.fighters[3] == state_hash.fighters[3] &&
+                    std::memcmp(expected_hash.items, state_hash.items, sizeof(expected_hash.items)) == 0 &&
+                    std::memcmp(expected_hash.weapons, state_hash.weapons, sizeof(expected_hash.weapons)) == 0 &&
                     expected_input_hash == actual_input_hash &&
                     rollback_trace_equal_except_rng(expected_frame.trace, state_trace);
 
@@ -1353,7 +1359,7 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                     sRollbackNetplay.playback_hash_mismatches++;
                     if (sRollbackNetplay.playback_hash_mismatches <= kRollbackHashMismatchLogLimit ||
                         (sRollbackNetplay.playback_hash_mismatches % 300) == 0) {
-                    rollback_log("SSB64 rollback replay: HASH MISMATCH frame %u input_frame=%u expected=0x%016llx actual=0x%016llx battle_expected=0x%016llx battle_actual=0x%016llx stage_expected=0x%016llx stage_actual=0x%016llx seed_expected=%d seed_actual=%d counts_expected f/i/w=%u/%u/%u counts_actual f/i/w=%u/%u/%u f0_expected=0x%016llx f0_actual=0x%016llx f1_expected=0x%016llx f1_actual=0x%016llx input_expected=0x%016llx input_actual=0x%016llx mismatches=%u\n",
+                    rollback_log("SSB64 rollback replay: HASH MISMATCH frame %u input_frame=%u expected=0x%016llx actual=0x%016llx battle_expected=0x%016llx battle_actual=0x%016llx stage_expected=0x%016llx stage_actual=0x%016llx seed_expected=%d seed_actual=%d counts_expected f/i/w=%u/%u/%u counts_actual f/i/w=%u/%u/%u f0_expected=0x%016llx f0_actual=0x%016llx f1_expected=0x%016llx f1_actual=0x%016llx i0_expected=0x%016llx i0_actual=0x%016llx w0_expected=0x%016llx w0_actual=0x%016llx input_expected=0x%016llx input_actual=0x%016llx mismatches=%u\n",
                                  sRollbackNetplay.battle_frame,
                                  playback_input_frame,
                                  static_cast<unsigned long long>(expected_hash.state),
@@ -1374,6 +1380,10 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                                  static_cast<unsigned long long>(state_hash.fighters[0]),
                                  static_cast<unsigned long long>(expected_hash.fighters[1]),
                                  static_cast<unsigned long long>(state_hash.fighters[1]),
+                                 static_cast<unsigned long long>(expected_hash.items[0]),
+                                 static_cast<unsigned long long>(state_hash.items[0]),
+                                 static_cast<unsigned long long>(expected_hash.weapons[0]),
+                                 static_cast<unsigned long long>(state_hash.weapons[0]),
                                  static_cast<unsigned long long>(expected_input_hash),
                                  static_cast<unsigned long long>(actual_input_hash),
                                  sRollbackNetplay.playback_hash_mismatches);

@@ -11,6 +11,8 @@ struct RollbackStateHashParts {
     uint64_t battle_no_rng;
     uint64_t stage;
     uint64_t fighters[4];
+    uint64_t items[16];
+    uint64_t weapons[128];
     uint32_t fighter_count;
     uint32_t item_count;
     uint32_t weapon_count;

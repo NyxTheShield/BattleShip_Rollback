@@ -2777,6 +2777,56 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
         std::uint32_t motion_attack_id;
     };
 
+    struct HashItemState {
+        std::int32_t kind;
+        std::int32_t type;
+        std::uint8_t team;
+        std::uint8_t player;
+        std::int32_t player_num;
+        std::int32_t percent_damage;
+        std::uint32_t hitlag_tics;
+        std::int32_t lr;
+        std::int32_t ga;
+        std::int32_t lifetime;
+        std::uint16_t multi;
+        std::uint32_t event_id;
+        std::uint32_t is_hold;
+        std::uint32_t is_damage_all;
+        std::uint32_t is_thrown;
+        std::int32_t damage_queue;
+        std::int32_t attack_state;
+        std::int32_t attack_damage;
+        std::int32_t attack_size;
+        std::int32_t attack_angle;
+        std::int32_t damage_hitstatus;
+        Vec3f translate;
+        Vec3f vel_air;
+        float vel_ground;
+        std::uint16_t linkbomb_scale_int;
+        std::uint16_t linkbomb_scale_id;
+        std::uint16_t linkbomb_drop_update_wait;
+    };
+
+    struct HashWeaponState {
+        std::int32_t kind;
+        std::uint8_t team;
+        std::uint8_t player;
+        std::int32_t player_num;
+        std::int32_t lr;
+        std::int32_t ga;
+        std::int32_t lifetime;
+        std::uint32_t group_id;
+        std::uint32_t is_hitlag_victim;
+        std::uint32_t is_hitlag_weapon;
+        std::int32_t attack_state;
+        std::int32_t attack_damage;
+        std::int32_t attack_size;
+        std::int32_t attack_angle;
+        Vec3f translate;
+        Vec3f vel_air;
+        float vel_ground;
+    };
+
     HashBattleState battle_hash{};
 
     battle_hash.frame_number = snapshot.frame_number;
@@ -2860,6 +2910,78 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
 
         out_parts->fighters[object_index] = rollback_fnv1a(&fighter_hash, sizeof(fighter_hash), kRollbackHashOffset);
         hash = rollback_fnv1a(&out_parts->fighters[object_index], sizeof(out_parts->fighters[object_index]), hash);
+    }
+
+    for (std::uint32_t object_index = 0; object_index < snapshot.item_count; object_index++) {
+        const ITStruct& item = snapshot.items[object_index];
+        HashItemState item_hash{};
+
+        item_hash.kind = item.kind;
+        item_hash.type = item.type;
+        item_hash.team = item.team;
+        item_hash.player = item.player;
+        item_hash.player_num = item.player_num;
+        item_hash.percent_damage = item.percent_damage;
+        item_hash.hitlag_tics = item.hitlag_tics;
+        item_hash.lr = item.lr;
+        item_hash.ga = item.ga;
+        item_hash.lifetime = item.lifetime;
+        item_hash.multi = item.multi;
+        item_hash.event_id = item.event_id;
+        item_hash.is_hold = item.is_hold;
+        item_hash.is_damage_all = item.is_damage_all;
+        item_hash.is_thrown = item.is_thrown;
+        item_hash.damage_queue = item.damage_queue;
+        item_hash.attack_state = item.attack_coll.attack_state;
+        item_hash.attack_damage = item.attack_coll.damage;
+        item_hash.attack_size = item.attack_coll.size;
+        item_hash.attack_angle = item.attack_coll.angle;
+        item_hash.damage_hitstatus = item.damage_coll.hitstatus;
+        item_hash.vel_air = item.physics.vel_air;
+        item_hash.vel_ground = item.physics.vel_ground;
+        item_hash.linkbomb_scale_int = item.item_vars.linkbomb.scale_int;
+        item_hash.linkbomb_scale_id = item.item_vars.linkbomb.scale_id;
+        item_hash.linkbomb_drop_update_wait = item.item_vars.linkbomb.drop_update_wait;
+
+        if (snapshot.item_gobj_states[object_index].obj_kind == nGCCommonAppendDObj &&
+            snapshot.item_gobj_states[object_index].obj != nullptr) {
+            DObj* item_dobj = DObjGetStruct(&snapshot.item_gobj_states[object_index]);
+            item_hash.translate = item_dobj->translate.vec.f;
+        }
+
+        out_parts->items[object_index] = rollback_fnv1a(&item_hash, sizeof(item_hash), kRollbackHashOffset);
+        hash = rollback_fnv1a(&out_parts->items[object_index], sizeof(out_parts->items[object_index]), hash);
+    }
+
+    for (std::uint32_t object_index = 0; object_index < snapshot.weapon_count; object_index++) {
+        const WPStruct& weapon = snapshot.weapons[object_index];
+        HashWeaponState weapon_hash{};
+
+        weapon_hash.kind = weapon.kind;
+        weapon_hash.team = weapon.team;
+        weapon_hash.player = weapon.player;
+        weapon_hash.player_num = weapon.player_num;
+        weapon_hash.lr = weapon.lr;
+        weapon_hash.ga = weapon.ga;
+        weapon_hash.lifetime = weapon.lifetime;
+        weapon_hash.group_id = weapon.group_id;
+        weapon_hash.is_hitlag_victim = weapon.is_hitlag_victim;
+        weapon_hash.is_hitlag_weapon = weapon.is_hitlag_weapon;
+        weapon_hash.attack_state = weapon.attack_coll.attack_state;
+        weapon_hash.attack_damage = weapon.attack_coll.damage;
+        weapon_hash.attack_size = weapon.attack_coll.size;
+        weapon_hash.attack_angle = weapon.attack_coll.angle;
+        weapon_hash.vel_air = weapon.physics.vel_air;
+        weapon_hash.vel_ground = weapon.physics.vel_ground;
+
+        if (snapshot.weapon_gobj_states[object_index].obj_kind == nGCCommonAppendDObj &&
+            snapshot.weapon_gobj_states[object_index].obj != nullptr) {
+            DObj* weapon_dobj = DObjGetStruct(&snapshot.weapon_gobj_states[object_index]);
+            weapon_hash.translate = weapon_dobj->translate.vec.f;
+        }
+
+        out_parts->weapons[object_index] = rollback_fnv1a(&weapon_hash, sizeof(weapon_hash), kRollbackHashOffset);
+        hash = rollback_fnv1a(&out_parts->weapons[object_index], sizeof(out_parts->weapons[object_index]), hash);
     }
 
     out_parts->state = hash;
