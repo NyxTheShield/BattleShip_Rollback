@@ -156,8 +156,9 @@ constexpr std::uint32_t kRollbackHashMismatchLogLimit = 20;
 constexpr std::uint32_t kRollbackPlaybackInputLeadFrames = 0;
 constexpr std::uint32_t kRollbackCrashLogPreTargetFrames = 10;
 constexpr std::uint32_t kRollbackCrashLogPostTargetFrames = 10;
-constexpr std::uint32_t kNetplayMaxRemoteFrameAdvantage = 2;
+constexpr std::uint32_t kNetplayMaxRemoteFrameAdvantage = 12;
 constexpr std::uint32_t kNetplayFramePaceWaitMs = 2;
+constexpr std::uint32_t kNetplayFramePaceMaxWaits = 1;
 constexpr bool kNetplayVerboseInputLog = false;
 
 bool rollback_trace_equal_except_rng(const RollbackStateTrace& expected, const RollbackStateTrace& actual)
@@ -1460,7 +1461,7 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
     game_input_frame.pad_count = static_cast<std::uint32_t>(controller_count);
 
     if (network_match && !sRollbackNetplay.rollback_simulation_active) {
-        for (std::uint32_t wait_count = 0; wait_count < 8; wait_count++) {
+        for (std::uint32_t wait_count = 0; wait_count < kNetplayFramePaceMaxWaits; wait_count++) {
             std::uint32_t latest_remote_frame = 0;
             if (!ssb64::NetplayGetLatestRemoteFrame(remote_player_index, &latest_remote_frame) ||
                 sRollbackNetplay.battle_frame <= latest_remote_frame + kNetplayMaxRemoteFrameAdvantage) {
