@@ -33,16 +33,8 @@ constexpr const char* kCharacterNames[] = {
 };
 
 constexpr std::uint32_t kPortChoices[] = {7777, 7778, 7779, 7780};
-constexpr int kDefaultPingMs = 50;
-constexpr int kDefaultJitterMs = 5;
-constexpr int kDefaultLossPercent = 5;
 constexpr const char* kHostWindowOpenCvar = "gOpenWindows.NetplayHost";
 constexpr const char* kJoinWindowOpenCvar = "gOpenWindows.NetplayJoin";
-
-struct NetworkSimUiResult {
-    NetplayNetworkSimConfig config;
-    bool changed;
-};
 
 std::shared_ptr<Ship::ConsoleVariable> Cvars()
 {
@@ -97,29 +89,6 @@ bool DrawDelaySlider(int* frame_delay)
     return ImGui::SliderInt("Frame delay", frame_delay, 0, 30);
 }
 
-NetworkSimUiResult DrawNetworkSimControls(int* ping_ms, int* jitter_ms, int* loss_percent)
-{
-    *ping_ms = std::clamp(*ping_ms, 0, 2000);
-    *jitter_ms = std::clamp(*jitter_ms, 0, 1000);
-    *loss_percent = std::clamp(*loss_percent, 0, 100);
-
-    ImGui::Separator();
-    ImGui::TextUnformatted("Network simulation");
-    bool changed = false;
-    changed |= ImGui::SliderInt("Ping ms", ping_ms, 0, 250);
-    changed |= ImGui::SliderInt("Jitter ms", jitter_ms, 0, 250);
-    changed |= ImGui::SliderInt("Packet loss %", loss_percent, 0, 30);
-
-    return {
-        {
-            static_cast<std::uint32_t>(*ping_ms / 2),
-            static_cast<std::uint32_t>(*jitter_ms),
-            static_cast<std::uint32_t>(*loss_percent),
-        },
-        changed,
-    };
-}
-
 void DrawStatus()
 {
     ImGui::Separator();
@@ -144,9 +113,6 @@ NetplayHostWindow::NetplayHostWindow()
     mStocks = LoadInt("gNetplay.Host.Stocks", 4);
     mPortIndex = PortIndexFromPort(static_cast<std::uint32_t>(LoadInt("gNetplay.Host.Port", kPortChoices[0])));
     mFrameDelay = LoadInt("gNetplay.Host.FrameDelay", 2);
-    mPingMs = LoadInt("gNetplay.Host.PingMs", kDefaultPingMs);
-    mJitterMs = LoadInt("gNetplay.Host.JitterMs", kDefaultJitterMs);
-    mLossPercent = LoadInt("gNetplay.Host.PacketLossPercent", kDefaultLossPercent);
 }
 
 void NetplayHostWindow::Draw()
@@ -189,19 +155,12 @@ void NetplayHostWindow::Draw()
         if (DrawDelaySlider(&mFrameDelay)) {
             SaveInt("gNetplay.Host.FrameDelay", mFrameDelay);
         }
-        NetworkSimUiResult net_sim = DrawNetworkSimControls(&mPingMs, &mJitterMs, &mLossPercent);
-        if (net_sim.changed) {
-            SaveInt("gNetplay.Host.PingMs", mPingMs);
-            SaveInt("gNetplay.Host.JitterMs", mJitterMs);
-            SaveInt("gNetplay.Host.PacketLossPercent", mLossPercent);
-        }
 
         if (ImGui::Button("Start hosting")) {
             NetplayStartHost(static_cast<std::uint32_t>(mCharacterIndex + 1),
                              static_cast<std::uint32_t>(mStocks),
                              kPortChoices[mPortIndex],
-                             static_cast<std::uint32_t>(mFrameDelay),
-                             net_sim.config);
+                             static_cast<std::uint32_t>(mFrameDelay));
         }
 
         DrawStatus();
@@ -216,9 +175,6 @@ NetplayJoinWindow::NetplayJoinWindow()
     mPortIndex = PortIndexFromPort(static_cast<std::uint32_t>(LoadInt("gNetplay.Join.Port", kPortChoices[0])));
     mCharacterIndex = LoadInt("gNetplay.Join.Character", 0);
     mFrameDelay = LoadInt("gNetplay.Join.FrameDelay", 2);
-    mPingMs = LoadInt("gNetplay.Join.PingMs", kDefaultPingMs);
-    mJitterMs = LoadInt("gNetplay.Join.JitterMs", kDefaultJitterMs);
-    mLossPercent = LoadInt("gNetplay.Join.PacketLossPercent", kDefaultLossPercent);
 }
 
 void NetplayJoinWindow::Draw()
@@ -261,19 +217,12 @@ void NetplayJoinWindow::Draw()
         if (DrawDelaySlider(&mFrameDelay)) {
             SaveInt("gNetplay.Join.FrameDelay", mFrameDelay);
         }
-        NetworkSimUiResult net_sim = DrawNetworkSimControls(&mPingMs, &mJitterMs, &mLossPercent);
-        if (net_sim.changed) {
-            SaveInt("gNetplay.Join.PingMs", mPingMs);
-            SaveInt("gNetplay.Join.JitterMs", mJitterMs);
-            SaveInt("gNetplay.Join.PacketLossPercent", mLossPercent);
-        }
 
         if (ImGui::Button("Connect")) {
             NetplayStartJoin(mIpAddress,
                              kPortChoices[mPortIndex],
                              static_cast<std::uint32_t>(mCharacterIndex + 1),
-                             static_cast<std::uint32_t>(mFrameDelay),
-                             net_sim.config);
+                             static_cast<std::uint32_t>(mFrameDelay));
         }
 
         DrawStatus();

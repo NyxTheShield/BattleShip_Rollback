@@ -13,7 +13,6 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
-#include <random>
 #include <string>
 #include <thread>
 
@@ -43,7 +42,6 @@ constexpr std::uint32_t kNetplayStartDelayMs = 500;
 constexpr std::uint32_t kNetplayReceiveTimeoutMs = 1;
 constexpr std::size_t kNetplayInputHistory = 2048;
 constexpr std::size_t kNetplayMaxPadBytes = 64;
-constexpr std::size_t kNetplayPendingSends = 8192;
 constexpr std::uint32_t kNetplayRedundantInputFrames = 8;
 constexpr std::size_t kNetplayHashHistory = 512;
 constexpr bool kNetplayVerboseInputLog = false;
@@ -103,13 +101,6 @@ struct NetplayHashSlot {
     std::uint64_t remote_p1;
 };
 
-struct NetplayPendingSend {
-    bool active;
-    std::chrono::steady_clock::time_point due;
-    NetplayInputPacket packet;
-    std::size_t packet_size;
-};
-
 std::mutex sNetplayMutex;
 std::mutex sNetplaySocketMutex;
 std::mutex sNetplayDebugMutex;
@@ -128,14 +119,11 @@ bool sNetplayLastPingValid = false;
 std::uint32_t sNetplayMispredictFrame = 0;
 std::uint32_t sNetplayLatestRemoteFrame[2]{};
 std::uint32_t sNetplayLastPingMs = 0;
-NetplayNetworkSimConfig sNetplayNetworkSim{};
-std::mt19937 sNetplayRandom{std::random_device{}()};
 NetplayStartInfo sNetplayStart{};
 SocketHandle sNetplaySocket = kInvalidSocket;
 sockaddr_in sNetplayPeer{};
 NetplayInputSlot sNetplayInputs[2][kNetplayInputHistory]{};
 NetplayLocalInputSlot sNetplayLocalInputs[2][kNetplayInputHistory]{};
-NetplayPendingSend sNetplayPendingSends[kNetplayPendingSends]{};
 NetplayHashSlot sNetplayHashes[kNetplayHashHistory]{};
 
 std::filesystem::path ExeDirectory()
@@ -372,145 +360,6 @@ void ClearPublishedSocket(SocketHandle socket_handle)
         sNetplaySocket = kInvalidSocket;
         sNetplayPeerValid = false;
     }
-}
-
-void ClearPendingSendsLocked()
-{
-    std::memset(sNetplayPendingSends, 0, sizeof(sNetplayPendingSends));
-}
-
-std::uint32_t ClampPercent(std::uint32_t value)
-{
-    return std::min<std::uint32_t>(value, 100);
-}
-
-NetplayNetworkSimConfig ClampNetSim(NetplayNetworkSimConfig net_sim)
-{
-    net_sim.base_delay_ms = std::min<std::uint32_t>(net_sim.base_delay_ms, 1000);
-    net_sim.jitter_ms = std::min<std::uint32_t>(net_sim.jitter_ms, 1000);
-    net_sim.loss_percent = ClampPercent(net_sim.loss_percent);
-    return net_sim;
-}
-
-void SetNetworkSim(NetplayNetworkSimConfig net_sim)
-{
-    std::lock_guard<std::mutex> lock(sNetplaySocketMutex);
-    sNetplayNetworkSim = ClampNetSim(net_sim);
-    ClearPendingSendsLocked();
-    NetplayDebugLog("NS base=%u jit=%u loss=%u\n",
-                    sNetplayNetworkSim.base_delay_ms,
-                    sNetplayNetworkSim.jitter_ms,
-                    sNetplayNetworkSim.loss_percent);
-}
-
-bool ShouldDropInputPacketLocked()
-{
-    if (sNetplayNetworkSim.loss_percent == 0) {
-        return false;
-    }
-    std::uniform_int_distribution<std::uint32_t> distribution(1, 100);
-    return distribution(sNetplayRandom) <= sNetplayNetworkSim.loss_percent;
-}
-
-std::uint32_t InputPacketDelayMsLocked()
-{
-    std::uint32_t delay_ms = sNetplayNetworkSim.base_delay_ms;
-    if (sNetplayNetworkSim.jitter_ms != 0) {
-        std::uniform_int_distribution<std::uint32_t> distribution(0, sNetplayNetworkSim.jitter_ms);
-        delay_ms += distribution(sNetplayRandom);
-    }
-    return delay_ms;
-}
-
-bool QueuePendingSendLocked(const NetplayInputPacket& packet, std::size_t packet_size, std::uint32_t delay_ms)
-{
-    const auto due = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms);
-    const std::uint32_t frame = packet.frame;
-    const std::uint32_t player_index = packet.player_index;
-
-    for (NetplayPendingSend& pending : sNetplayPendingSends) {
-        if (!pending.active ||
-            pending.packet.frame != frame ||
-            pending.packet.player_index != player_index) {
-            continue;
-        }
-        pending.packet = packet;
-        pending.packet_size = packet_size;
-        if (due < pending.due) {
-            pending.due = due;
-        }
-        return true;
-    }
-
-    for (NetplayPendingSend& pending : sNetplayPendingSends) {
-        if (pending.active) {
-            continue;
-        }
-        pending.active = true;
-        pending.due = due;
-        pending.packet = packet;
-        pending.packet_size = packet_size;
-        return true;
-    }
-    return false;
-}
-
-void FlushPendingSendsLocked()
-{
-    if (sNetplaySocket == kInvalidSocket || !sNetplayPeerValid) {
-        return;
-    }
-
-    const auto now = std::chrono::steady_clock::now();
-    std::uint32_t flushed_count = 0;
-    std::uint32_t sent_count = 0;
-    std::uint32_t failed_count = 0;
-    std::uint32_t active_count = 0;
-    std::uint32_t first_frame = 0;
-    std::uint32_t last_frame = 0;
-    for (NetplayPendingSend& pending : sNetplayPendingSends) {
-        if (!pending.active || pending.due > now) {
-            if (pending.active) {
-                active_count++;
-            }
-            continue;
-        }
-
-        const std::uint32_t frame = ntohl(pending.packet.frame);
-        const int sent = sendto(sNetplaySocket,
-                                reinterpret_cast<const char*>(&pending.packet),
-                                static_cast<int>(pending.packet_size),
-                                0,
-                                reinterpret_cast<sockaddr*>(&sNetplayPeer),
-                                sizeof(sNetplayPeer));
-        pending.active = false;
-        if (flushed_count == 0) {
-            first_frame = frame;
-        }
-        last_frame = frame;
-        flushed_count++;
-        if (sent > 0) {
-            sent_count++;
-        } else {
-            failed_count++;
-        }
-    }
-
-    if (failed_count != 0 || flushed_count >= kNetplayRedundantInputFrames) {
-        NetplayDebugLog("DF n=%u ok=%u fail=%u first=%u last=%u pend=%u\n",
-                        flushed_count,
-                        sent_count,
-                        failed_count,
-                        first_frame,
-                        last_frame,
-                        active_count);
-    }
-}
-
-void FlushPendingSends()
-{
-    std::lock_guard<std::mutex> lock(sNetplaySocketMutex);
-    FlushPendingSendsLocked();
 }
 
 int SendInputPacketLocked(const NetplayInputPacket& packet, std::size_t packet_size)
@@ -1066,7 +915,6 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t por
                    reinterpret_cast<sockaddr*>(&peer_address), peer_length);
             commit_count++;
             PollInputPackets(socket_handle);
-            FlushPendingSends();
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
         NetplayDebugLog("GC n=%u\n", commit_count);
@@ -1074,7 +922,6 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t por
 
         while (!sNetplayStop.load()) {
             PollInputPackets(socket_handle);
-            FlushPendingSends();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         break;
@@ -1088,8 +935,7 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t por
 void JoinThread(std::string ip,
                 std::uint32_t port,
                 std::uint32_t character,
-                std::uint32_t frame_delay,
-                NetplayNetworkSimConfig net_sim)
+                std::uint32_t frame_delay)
 {
     if (!InitSockets()) {
         SetStatus("Join failed: socket init failed");
@@ -1116,12 +962,7 @@ void JoinThread(std::string ip,
 
     SetBoundPort(port);
     SetStatus("Waiting for connection");
-    port_log("SSB64 netplay: joining %s:%u net_sim base=%u jitter=%u loss=%u\n",
-             ip.c_str(),
-             port,
-             net_sim.base_delay_ms,
-             net_sim.jitter_ms,
-             net_sim.loss_percent);
+    port_log("SSB64 netplay: joining %s:%u\n", ip.c_str(), port);
     NetplayDebugLog("JL ip=%s port=%u\n", ip.c_str(), port);
 
     SetStatus("Pinging host");
@@ -1326,7 +1167,6 @@ void JoinThread(std::string ip,
 
         while (!sNetplayStop.load()) {
             PollInputPackets(socket_handle);
-            FlushPendingSends();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         break;
@@ -1351,12 +1191,10 @@ void StopThread()
 bool NetplayStartHost(std::uint32_t character,
                       std::uint32_t stocks,
                       std::uint32_t port,
-                      std::uint32_t frame_delay,
-                      NetplayNetworkSimConfig net_sim)
+                      std::uint32_t frame_delay)
 {
     StopThread();
     ResetNetplayDebugLog("host");
-    SetNetworkSim(net_sim);
     {
         std::lock_guard<std::mutex> lock(sNetplayMutex);
         sNetplayPendingStart = false;
@@ -1374,8 +1212,7 @@ bool NetplayStartHost(std::uint32_t character,
 bool NetplayStartJoin(const char* ip,
                       std::uint32_t port,
                       std::uint32_t character,
-                      std::uint32_t frame_delay,
-                      NetplayNetworkSimConfig net_sim)
+                      std::uint32_t frame_delay)
 {
     if (ip == nullptr || ip[0] == '\0') {
         SetStatus("Join failed: missing IP");
@@ -1383,7 +1220,6 @@ bool NetplayStartJoin(const char* ip,
     }
     StopThread();
     ResetNetplayDebugLog("client");
-    SetNetworkSim(net_sim);
     {
         std::lock_guard<std::mutex> lock(sNetplayMutex);
         sNetplayPendingStart = false;
@@ -1394,14 +1230,13 @@ bool NetplayStartJoin(const char* ip,
         sNetplayLastPingMs = 0;
     }
     ClearInputHistory();
-    sNetplayThread = std::thread(JoinThread, std::string(ip), port, character, frame_delay, net_sim);
+    sNetplayThread = std::thread(JoinThread, std::string(ip), port, character, frame_delay);
     return true;
 }
 
 void NetplayStopSession()
 {
     StopThread();
-    SetNetworkSim({});
     {
         std::lock_guard<std::mutex> lock(sNetplayMutex);
         sNetplayMatchActive = false;
@@ -1449,11 +1284,8 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
                         PadHead(pad, std::min(pad_size, kNetplayMaxPadBytes)));
         return;
     }
-    FlushPendingSendsLocked();
 
     std::uint32_t sent_count = 0;
-    std::uint32_t queued_count = 0;
-    std::uint32_t dropped_count = 0;
     std::uint32_t failed_count = 0;
     for (std::uint32_t history_index = 0; history_index < kNetplayRedundantInputFrames; history_index++) {
         if (frame < history_index) {
@@ -1472,20 +1304,6 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
 
         const NetplayInputPacket packet = MakeInputPacket(send_frame, player_index, local_slot.pad, local_slot.pad_size);
         const std::size_t packet_size = offsetof(NetplayInputPacket, pad) + local_slot.pad_size;
-        if (ShouldDropInputPacketLocked()) {
-            dropped_count++;
-            continue;
-        }
-        const std::uint32_t delay_ms = InputPacketDelayMsLocked();
-        if (delay_ms > 0) {
-            const bool queued = QueuePendingSendLocked(packet, packet_size, delay_ms);
-            if (queued) {
-                queued_count++;
-                continue;
-            }
-            failed_count++;
-        }
-
         const int sent = SendInputPacketLocked(packet, packet_size);
         if (sent > 0) {
             sent_count++;
@@ -1494,15 +1312,13 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
         }
     }
 
-    if ((frame % 60) == 0 || failed_count != 0 || (sent_count == 0 && queued_count == 0)) {
-        NetplayDebugLog("S f=%u p=%u h=%08x b=%08x sent=%u q=%u drop=%u fail=%u red=%u\n",
+    if ((frame % 60) == 0 || failed_count != 0 || sent_count == 0) {
+        NetplayDebugLog("S f=%u p=%u h=%08x b=%08x sent=%u fail=%u red=%u\n",
                         frame,
                         player_index,
                         PadHash(pad, clamped_pad_size),
                         PadHead(pad, clamped_pad_size),
                         sent_count,
-                        queued_count,
-                        dropped_count,
                         failed_count,
                         kNetplayRedundantInputFrames);
     }

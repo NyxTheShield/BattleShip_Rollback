@@ -20,9 +20,6 @@ class NetplayHostWindow : public Ship::GuiWindow {
     int mStocks = 4;
     int mPortIndex = 0;
     int mFrameDelay = 2;
-    int mPingMs = 50;
-    int mJitterMs = 5;
-    int mLossPercent = 5;
 };
 
 class NetplayJoinWindow : public Ship::GuiWindow {
@@ -41,9 +38,6 @@ class NetplayJoinWindow : public Ship::GuiWindow {
     int mPortIndex = 0;
     int mCharacterIndex = 0;
     int mFrameDelay = 2;
-    int mPingMs = 50;
-    int mJitterMs = 5;
-    int mLossPercent = 5;
 };
 
 } // namespace ssb64

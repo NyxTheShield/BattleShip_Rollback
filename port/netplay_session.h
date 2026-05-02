@@ -13,22 +13,14 @@ struct NetplayStartInfo {
     std::uint32_t local_player_index;
 };
 
-struct NetplayNetworkSimConfig {
-    std::uint32_t base_delay_ms;
-    std::uint32_t jitter_ms;
-    std::uint32_t loss_percent;
-};
-
 bool NetplayStartHost(std::uint32_t character,
                       std::uint32_t stocks,
                       std::uint32_t port,
-                      std::uint32_t frame_delay,
-                      NetplayNetworkSimConfig net_sim);
+                      std::uint32_t frame_delay);
 bool NetplayStartJoin(const char* ip,
                       std::uint32_t port,
                       std::uint32_t character,
-                      std::uint32_t frame_delay,
-                      NetplayNetworkSimConfig net_sim);
+                      std::uint32_t frame_delay);
 void NetplayStopSession();
 bool NetplayConsumeStart(NetplayStartInfo* out_start);
 void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, const void* pad, std::size_t pad_size);
