@@ -5,6 +5,7 @@
 #include <atomic>
 #include <algorithm>
 #include <chrono>
+#include <cerrno>
 #include <cstddef>
 #include <cstdarg>
 #include <cstdio>
@@ -123,8 +124,10 @@ bool sNetplayPeerValid = false;
 bool sNetplayHasMispredict = false;
 bool sNetplayLoggedFirstHashMismatch = false;
 bool sNetplayHasLatestRemoteFrame[2]{};
+bool sNetplayLastPingValid = false;
 std::uint32_t sNetplayMispredictFrame = 0;
 std::uint32_t sNetplayLatestRemoteFrame[2]{};
+std::uint32_t sNetplayLastPingMs = 0;
 NetplayNetworkSimConfig sNetplayNetworkSim{};
 std::mt19937 sNetplayRandom{std::random_device{}()};
 NetplayStartInfo sNetplayStart{};
@@ -220,6 +223,13 @@ void SetBoundPort(std::uint32_t port)
     sNetplayBoundPort = port;
 }
 
+void SetLastPing(std::uint32_t ping_ms, bool valid)
+{
+    std::lock_guard<std::mutex> lock(sNetplayMutex);
+    sNetplayLastPingMs = ping_ms;
+    sNetplayLastPingValid = valid;
+}
+
 std::uint32_t ClampCharacter(std::uint32_t character)
 {
     if (character < 1) {
@@ -286,6 +296,15 @@ bool SetReceiveTimeout(SocketHandle socket, std::uint32_t milliseconds)
     timeout.tv_sec = static_cast<long>(milliseconds / 1000);
     timeout.tv_usec = static_cast<long>((milliseconds % 1000) * 1000);
     return setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0;
+#endif
+}
+
+int LastSocketError()
+{
+#ifdef _WIN32
+    return WSAGetLastError();
+#else
+    return errno;
 #endif
 }
 
@@ -661,19 +680,17 @@ void PollInputPackets(SocketHandle socket_handle)
     }
 }
 
-bool BindHostSocket(SocketHandle socket_handle, std::uint32_t* out_port)
+bool BindHostSocket(SocketHandle socket_handle, std::uint32_t port)
 {
-    for (std::uint32_t port : kDefaultNetplayPorts) {
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_ANY);
-        address.sin_port = htons(static_cast<unsigned short>(port));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_port = htons(static_cast<unsigned short>(port));
 
-        if (bind(socket_handle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0) {
-            *out_port = port;
-            return true;
-        }
+    if (bind(socket_handle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0) {
+        return true;
     }
+    NetplayDebugLog("HB port=%u err=%d\n", port, LastSocketError());
     return false;
 }
 
@@ -739,6 +756,20 @@ bool ParseGo(const char* message, std::uint32_t* out_delay_ms)
     return true;
 }
 
+bool ParseCommit(const char* message, std::uint32_t* out_delay_ms)
+{
+    unsigned int magic = 0;
+    unsigned int delay_ms = 0;
+    if (std::sscanf(message, "BSNP1 COMMIT %x %u", &magic, &delay_ms) != 2) {
+        return false;
+    }
+    if (magic != kNetplayMagic) {
+        return false;
+    }
+    *out_delay_ms = delay_ms;
+    return true;
+}
+
 bool ParseGoAck(const char* message)
 {
     unsigned int magic = 0;
@@ -748,7 +779,85 @@ bool ParseGoAck(const char* message)
     return magic == kNetplayMagic;
 }
 
-void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t frame_delay)
+bool ParsePing(const char* message, std::uint32_t* out_nonce)
+{
+    unsigned int magic = 0;
+    unsigned int nonce = 0;
+    if (std::sscanf(message, "BSNP1 PING %x %u", &magic, &nonce) != 2) {
+        return false;
+    }
+    if (magic != kNetplayMagic) {
+        return false;
+    }
+    *out_nonce = nonce;
+    return true;
+}
+
+bool ParsePong(const char* message, std::uint32_t expected_nonce)
+{
+    unsigned int magic = 0;
+    unsigned int nonce = 0;
+    if (std::sscanf(message, "BSNP1 PONG %x %u", &magic, &nonce) != 2) {
+        return false;
+    }
+    return magic == kNetplayMagic && nonce == expected_nonce;
+}
+
+bool MeasureHostPing(SocketHandle socket_handle, const sockaddr_in& host_address, std::uint32_t* out_ping_ms)
+{
+    const std::uint32_t nonce = static_cast<std::uint32_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count() & 0xffffffffu);
+    char ping_message[96]{};
+    std::snprintf(ping_message, sizeof(ping_message), "BSNP1 PING %08x %u", kNetplayMagic, nonce);
+
+    for (int attempt = 0; attempt < 5 && !sNetplayStop.load(); attempt++) {
+        const auto start_time = std::chrono::steady_clock::now();
+        const int sent = sendto(socket_handle,
+                                ping_message,
+                                static_cast<int>(std::strlen(ping_message)),
+                                0,
+                                reinterpret_cast<const sockaddr*>(&host_address),
+                                sizeof(host_address));
+        NetplayDebugLog("PS a=%d n=%d err=%d\n", attempt, sent, sent <= 0 ? LastSocketError() : 0);
+        if (sent <= 0) {
+            continue;
+        }
+
+        for (int wait_index = 0; wait_index < 1000 && !sNetplayStop.load(); wait_index++) {
+            char buffer[256]{};
+            sockaddr_in from_address{};
+#ifdef _WIN32
+            int from_length = sizeof(from_address);
+#else
+            socklen_t from_length = sizeof(from_address);
+#endif
+            const int received = recvfrom(socket_handle,
+                                          buffer,
+                                          sizeof(buffer) - 1,
+                                          0,
+                                          reinterpret_cast<sockaddr*>(&from_address),
+                                          &from_length);
+            if (received <= 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+            buffer[received] = '\0';
+            if (!ParsePong(buffer, nonce)) {
+                NetplayDebugLog("PR bad n=%d msg=%.24s\n", received, buffer);
+                continue;
+            }
+            const auto end_time = std::chrono::steady_clock::now();
+            *out_ping_ms = static_cast<std::uint32_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count());
+            NetplayDebugLog("PO ms=%u a=%d\n", *out_ping_ms, attempt);
+            return true;
+        }
+    }
+    NetplayDebugLog("PO fail\n");
+    return false;
+}
+
+void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t port, std::uint32_t frame_delay)
 {
     if (!InitSockets()) {
         SetStatus("Host failed: socket init failed");
@@ -762,17 +871,17 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
         return;
     }
 
-    std::uint32_t bound_port = 0;
-    if (!BindHostSocket(socket_handle, &bound_port)) {
-        SetStatus("Host failed: no available port");
+    if (!BindHostSocket(socket_handle, port)) {
+        SetStatus("Host failed: port unavailable");
         CloseSocket(socket_handle);
         ShutdownSockets();
         return;
     }
 
-    SetBoundPort(bound_port);
+    SetBoundPort(port);
     SetStatus("Waiting for connection");
-    port_log("SSB64 netplay: hosting on UDP port %u\n", bound_port);
+    NetplayDebugLog("HL port=%u\n", port);
+    port_log("SSB64 netplay: hosting on UDP port %u\n", port);
 
     while (!sNetplayStop.load()) {
         char buffer[256]{};
@@ -788,10 +897,32 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
             continue;
         }
         buffer[received] = '\0';
+        char peer_ip[64]{};
+        inet_ntop(AF_INET, &peer_address.sin_addr, peer_ip, sizeof(peer_ip));
+        NetplayDebugLog("HJ from=%s:%u n=%d msg=%.24s\n",
+                        peer_ip,
+                        ntohs(peer_address.sin_port),
+                        received,
+                        buffer);
+
+        std::uint32_t ping_nonce = 0;
+        if (ParsePing(buffer, &ping_nonce)) {
+            char pong_message[96]{};
+            std::snprintf(pong_message, sizeof(pong_message), "BSNP1 PONG %08x %u", kNetplayMagic, ping_nonce);
+            sendto(socket_handle,
+                   pong_message,
+                   static_cast<int>(std::strlen(pong_message)),
+                   0,
+                   reinterpret_cast<sockaddr*>(&peer_address),
+                   peer_length);
+            NetplayDebugLog("HP nonce=%u\n", ping_nonce);
+            continue;
+        }
 
         std::uint32_t remote_character = 0;
         std::uint32_t remote_delay = 0;
         if (!ParseJoin(buffer, &remote_character, &remote_delay)) {
+            NetplayDebugLog("HJ bad\n");
             continue;
         }
 
@@ -829,6 +960,7 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
             if (ack_received > 0) {
                 ack_buffer[ack_received] = '\0';
                 if (ParseAck(ack_buffer)) {
+                    NetplayDebugLog("HA ok attempt=%d\n", attempt);
                     got_ack = true;
                     break;
                 }
@@ -843,8 +975,9 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
         }
 
         if (!got_ack) {
-            SetStatus("Host failed: sync timeout");
-            break;
+            NetplayDebugLog("HA timeout\n");
+            SetStatus("Waiting for connection");
+            continue;
         }
 
         char go_message[128]{};
@@ -862,21 +995,28 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
             sendto(socket_handle, go_message, static_cast<int>(std::strlen(go_message)), 0,
                    reinterpret_cast<sockaddr*>(&peer_address), peer_length);
 
-            char go_ack_buffer[256]{};
-            sockaddr_in go_ack_address{};
+            for (int drain_count = 0; drain_count < 64 && !sNetplayStop.load(); drain_count++) {
+                char go_ack_buffer[256]{};
+                sockaddr_in go_ack_address{};
 #ifdef _WIN32
-            int go_ack_length = sizeof(go_ack_address);
+                int go_ack_length = sizeof(go_ack_address);
 #else
-            socklen_t go_ack_length = sizeof(go_ack_address);
+                socklen_t go_ack_length = sizeof(go_ack_address);
 #endif
-            const int go_ack_received = recvfrom(socket_handle, go_ack_buffer, sizeof(go_ack_buffer) - 1, 0,
-                                                 reinterpret_cast<sockaddr*>(&go_ack_address), &go_ack_length);
-            if (go_ack_received > 0) {
+                const int go_ack_received = recvfrom(socket_handle, go_ack_buffer, sizeof(go_ack_buffer) - 1, 0,
+                                                     reinterpret_cast<sockaddr*>(&go_ack_address), &go_ack_length);
+                if (go_ack_received <= 0) {
+                    break;
+                }
                 go_ack_buffer[go_ack_received] = '\0';
                 if (ParseGoAck(go_ack_buffer)) {
                     go_ack_time = std::chrono::steady_clock::now();
+                    NetplayDebugLog("HG ok attempt=%d drain=%d\n", attempt, drain_count);
                     got_go_ack = true;
                     break;
+                }
+                if (ParseAck(go_ack_buffer)) {
+                    continue;
                 }
                 if (go_ack_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
                     auto* input_packet = reinterpret_cast<NetplayInputPacket*>(go_ack_buffer);
@@ -885,24 +1025,32 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
                     }
                 }
             }
+            if (got_go_ack) {
+                break;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
 
         if (!got_go_ack) {
-            SetStatus("Host failed: go ack timeout");
-            break;
+            NetplayDebugLog("HG timeout\n");
+            SetStatus("Waiting for connection");
+            continue;
         }
 
         SetStatus("Match synced; starting");
         std::uint32_t rtt_ms = 0;
-        std::uint32_t host_wait_ms = kNetplayStartDelayMs;
         if (first_go_send_time.time_since_epoch().count() != 0 &&
             go_ack_time.time_since_epoch().count() != 0 &&
             go_ack_time >= first_go_send_time) {
             rtt_ms = static_cast<std::uint32_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(go_ack_time - first_go_send_time).count());
-            host_wait_ms = (rtt_ms / 2 >= kNetplayStartDelayMs) ? 0 : (kNetplayStartDelayMs - (rtt_ms / 2));
         }
+        const std::uint32_t commit_delay_ms = kNetplayStartDelayMs;
+        const std::uint32_t host_wait_ms = commit_delay_ms;
+        char commit_message[128]{};
+        std::snprintf(commit_message, sizeof(commit_message), "BSNP1 COMMIT %08x %u",
+                      kNetplayMagic,
+                      commit_delay_ms);
         port_log("SSB64 netplay: host synced p1=%u p2=%u stocks=%u local_delay=%u remote_delay=%u countdown_ms=%u go_ack=1\n",
                  start.p1_character,
                  start.p2_character,
@@ -910,8 +1058,18 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
                  start.frame_delay,
                  remote_delay,
                  host_wait_ms);
-        NetplayDebugLog("GO rtt=%u wait=%u\n", rtt_ms, host_wait_ms);
-        std::this_thread::sleep_for(std::chrono::milliseconds(host_wait_ms));
+        NetplayDebugLog("GO rtt=%u commit=%u wait=%u\n", rtt_ms, commit_delay_ms, host_wait_ms);
+        const auto start_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(host_wait_ms);
+        std::uint32_t commit_count = 0;
+        while (!sNetplayStop.load() && std::chrono::steady_clock::now() < start_deadline) {
+            sendto(socket_handle, commit_message, static_cast<int>(std::strlen(commit_message)), 0,
+                   reinterpret_cast<sockaddr*>(&peer_address), peer_length);
+            commit_count++;
+            PollInputPackets(socket_handle);
+            FlushPendingSends();
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        NetplayDebugLog("GC n=%u\n", commit_count);
         SetPendingStart(start);
 
         while (!sNetplayStop.load()) {
@@ -949,6 +1107,7 @@ void JoinThread(std::string ip,
     host_address.sin_family = AF_INET;
     host_address.sin_port = htons(static_cast<unsigned short>(port));
     if (inet_pton(AF_INET, ip.c_str(), &host_address.sin_addr) != 1) {
+        NetplayDebugLog("JI bad_ip=%s\n", ip.c_str());
         SetStatus("Join failed: invalid IP");
         CloseSocket(socket_handle);
         ShutdownSockets();
@@ -963,6 +1122,17 @@ void JoinThread(std::string ip,
              net_sim.base_delay_ms,
              net_sim.jitter_ms,
              net_sim.loss_percent);
+    NetplayDebugLog("JL ip=%s port=%u\n", ip.c_str(), port);
+
+    SetStatus("Pinging host");
+    std::uint32_t measured_ping_ms = 0;
+    if (MeasureHostPing(socket_handle, host_address, &measured_ping_ms)) {
+        SetLastPing(measured_ping_ms, true);
+        SetStatus("Waiting for connection");
+    } else {
+        SetLastPing(0, false);
+        SetStatus("Ping failed; connecting");
+    }
 
     char join_message[128]{};
     std::snprintf(join_message, sizeof(join_message), "BSNP1 JOIN %08x %u %u",
@@ -975,8 +1145,13 @@ void JoinThread(std::string ip,
     std::snprintf(go_ack_message, sizeof(go_ack_message), "BSNP1 GOACK %08x", kNetplayMagic);
 
     while (!sNetplayStop.load()) {
-        sendto(socket_handle, join_message, static_cast<int>(std::strlen(join_message)), 0,
-               reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
+        const int join_sent = sendto(socket_handle, join_message, static_cast<int>(std::strlen(join_message)), 0,
+                                     reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
+        static int join_log_count = 0;
+        if (join_sent <= 0 || join_log_count < 5) {
+            NetplayDebugLog("JS n=%d err=%d\n", join_sent, join_sent <= 0 ? LastSocketError() : 0);
+            join_log_count++;
+        }
 
         char buffer[256]{};
         sockaddr_in from_address{};
@@ -991,9 +1166,17 @@ void JoinThread(std::string ip,
             continue;
         }
         buffer[received] = '\0';
+        char from_ip[64]{};
+        inet_ntop(AF_INET, &from_address.sin_addr, from_ip, sizeof(from_ip));
+        NetplayDebugLog("JR from=%s:%u n=%d msg=%.24s\n",
+                        from_ip,
+                        ntohs(from_address.sin_port),
+                        received,
+                        buffer);
 
         NetplayStartInfo start{};
         if (!ParseStart(buffer, &start)) {
+            NetplayDebugLog("JR bad\n");
             continue;
         }
         start.frame_delay = ClampDelay(frame_delay);
@@ -1002,6 +1185,10 @@ void JoinThread(std::string ip,
         SetStatus("Syncing match");
         std::uint32_t start_delay_ms = kNetplayStartDelayMs;
         bool got_go = false;
+        for (int ack_attempt = 0; ack_attempt < 8; ack_attempt++) {
+            sendto(socket_handle, ack_message, static_cast<int>(std::strlen(ack_message)), 0,
+                   reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
+        }
         for (int attempt = 0; attempt < 120 && !sNetplayStop.load(); attempt++) {
             sendto(socket_handle, ack_message, static_cast<int>(std::strlen(ack_message)), 0,
                    reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
@@ -1018,6 +1205,7 @@ void JoinThread(std::string ip,
             if (go_received > 0) {
                 go_buffer[go_received] = '\0';
                 if (ParseGo(go_buffer, &start_delay_ms)) {
+                    NetplayDebugLog("JG ok attempt=%d\n", attempt);
                     for (int ack_attempt = 0; ack_attempt < 8; ack_attempt++) {
                         sendto(socket_handle, go_ack_message, static_cast<int>(std::strlen(go_ack_message)), 0,
                                reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
@@ -1039,11 +1227,57 @@ void JoinThread(std::string ip,
         }
 
         if (!got_go) {
-            SetStatus("Join failed: sync timeout");
-            break;
+            NetplayDebugLog("JG timeout\n");
+            SetStatus("Waiting for connection");
+            continue;
         }
 
-        SetStatus("Match synced; starting");
+        SetStatus("Waiting for host commit");
+        bool got_commit = false;
+        for (int attempt = 0; attempt < 240 && !sNetplayStop.load(); attempt++) {
+            sendto(socket_handle, go_ack_message, static_cast<int>(std::strlen(go_ack_message)), 0,
+                   reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
+
+            char commit_buffer[256]{};
+            sockaddr_in commit_address{};
+#ifdef _WIN32
+            int commit_length = sizeof(commit_address);
+#else
+            socklen_t commit_length = sizeof(commit_address);
+#endif
+            const int commit_received = recvfrom(socket_handle,
+                                                 commit_buffer,
+                                                 sizeof(commit_buffer) - 1,
+                                                 0,
+                                                 reinterpret_cast<sockaddr*>(&commit_address),
+                                                 &commit_length);
+            if (commit_received > 0) {
+                commit_buffer[commit_received] = '\0';
+                if (ParseCommit(commit_buffer, &start_delay_ms)) {
+                    NetplayDebugLog("JC ok attempt=%d wait=%u\n", attempt, start_delay_ms);
+                    got_commit = true;
+                    break;
+                }
+                std::uint32_t duplicate_go_delay_ms = 0;
+                if (ParseGo(commit_buffer, &duplicate_go_delay_ms)) {
+                    continue;
+                }
+                if (commit_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
+                    auto* input_packet = reinterpret_cast<NetplayInputPacket*>(commit_buffer);
+                    if (std::memcmp(input_packet->tag, "BNI1", 4) == 0) {
+                        StoreRemoteInput(*input_packet);
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+
+        if (!got_commit) {
+            NetplayDebugLog("JC timeout\n");
+            SetStatus("Waiting for connection");
+            continue;
+        }
+
         port_log("SSB64 netplay: join synced p1=%u p2=%u stocks=%u local_delay=%u countdown_ms=%u go_ack=1\n",
                  start.p1_character,
                  start.p2_character,
@@ -1051,7 +1285,43 @@ void JoinThread(std::string ip,
                  start.frame_delay,
                  start_delay_ms);
         NetplayDebugLog("GO rtt=0 wait=%u\n", start_delay_ms);
-        std::this_thread::sleep_for(std::chrono::milliseconds(start_delay_ms));
+        const auto start_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(start_delay_ms);
+        std::uint32_t go_ack_count = 0;
+        while (!sNetplayStop.load() && std::chrono::steady_clock::now() < start_deadline) {
+            sendto(socket_handle, go_ack_message, static_cast<int>(std::strlen(go_ack_message)), 0,
+                   reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
+            go_ack_count++;
+
+            char countdown_buffer[256]{};
+            sockaddr_in countdown_address{};
+#ifdef _WIN32
+            int countdown_length = sizeof(countdown_address);
+#else
+            socklen_t countdown_length = sizeof(countdown_address);
+#endif
+            const int countdown_received = recvfrom(socket_handle,
+                                                    countdown_buffer,
+                                                    sizeof(countdown_buffer) - 1,
+                                                    0,
+                                                    reinterpret_cast<sockaddr*>(&countdown_address),
+                                                    &countdown_length);
+            if (countdown_received > 0) {
+                countdown_buffer[countdown_received] = '\0';
+                std::uint32_t duplicate_go_delay_ms = 0;
+                if (ParseGo(countdown_buffer, &duplicate_go_delay_ms)) {
+                    continue;
+                }
+                if (countdown_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
+                    auto* input_packet = reinterpret_cast<NetplayInputPacket*>(countdown_buffer);
+                    if (std::memcmp(input_packet->tag, "BNI1", 4) == 0) {
+                        StoreRemoteInput(*input_packet);
+                    }
+                }
+            }
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        NetplayDebugLog("JA n=%u\n", go_ack_count);
         SetPendingStart(start);
 
         while (!sNetplayStop.load()) {
@@ -1080,6 +1350,7 @@ void StopThread()
 
 bool NetplayStartHost(std::uint32_t character,
                       std::uint32_t stocks,
+                      std::uint32_t port,
                       std::uint32_t frame_delay,
                       NetplayNetworkSimConfig net_sim)
 {
@@ -1091,10 +1362,12 @@ bool NetplayStartHost(std::uint32_t character,
         sNetplayPendingStart = false;
         sNetplayMatchActive = false;
         sNetplayStatus = "Starting host";
-        sNetplayBoundPort = kDefaultNetplayPorts[0];
+        sNetplayBoundPort = port;
+        sNetplayLastPingValid = false;
+        sNetplayLastPingMs = 0;
     }
     ClearInputHistory();
-    sNetplayThread = std::thread(HostThread, character, stocks, frame_delay);
+    sNetplayThread = std::thread(HostThread, character, stocks, port, frame_delay);
     return true;
 }
 
@@ -1117,6 +1390,8 @@ bool NetplayStartJoin(const char* ip,
         sNetplayMatchActive = false;
         sNetplayStatus = "Starting join";
         sNetplayBoundPort = port;
+        sNetplayLastPingValid = false;
+        sNetplayLastPingMs = 0;
     }
     ClearInputHistory();
     sNetplayThread = std::thread(JoinThread, std::string(ip), port, character, frame_delay, net_sim);
@@ -1419,6 +1694,15 @@ std::uint32_t NetplayGetBoundPort()
 {
     std::lock_guard<std::mutex> lock(sNetplayMutex);
     return sNetplayBoundPort;
+}
+
+bool NetplayGetLastPingMs(std::uint32_t* out_ping_ms)
+{
+    std::lock_guard<std::mutex> lock(sNetplayMutex);
+    if (out_ping_ms != nullptr) {
+        *out_ping_ms = sNetplayLastPingMs;
+    }
+    return sNetplayLastPingValid;
 }
 
 bool NetplayIsBusy()

@@ -21,6 +21,7 @@ struct NetplayNetworkSimConfig {
 
 bool NetplayStartHost(std::uint32_t character,
                       std::uint32_t stocks,
+                      std::uint32_t port,
                       std::uint32_t frame_delay,
                       NetplayNetworkSimConfig net_sim);
 bool NetplayStartJoin(const char* ip,
@@ -43,6 +44,7 @@ bool NetplayConsumeMispredictFrame(std::uint32_t* out_frame);
 void NetplayDebugLog(const char* fmt, ...);
 const char* NetplayGetStatus();
 std::uint32_t NetplayGetBoundPort();
+bool NetplayGetLastPingMs(std::uint32_t* out_ping_ms);
 bool NetplayIsBusy();
 bool NetplayIsMatchActive();
 

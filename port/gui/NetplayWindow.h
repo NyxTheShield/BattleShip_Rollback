@@ -18,6 +18,7 @@ class NetplayHostWindow : public Ship::GuiWindow {
   private:
     int mCharacterIndex = 0;
     int mStocks = 4;
+    int mPortIndex = 0;
     int mFrameDelay = 2;
     int mPingMs = 50;
     int mJitterMs = 5;

@@ -125,6 +125,12 @@ void DrawStatus()
     ImGui::Separator();
     ImGui::Text("Status: %s", NetplayGetStatus());
     ImGui::Text("Port: %u", NetplayGetBoundPort());
+    std::uint32_t ping_ms = 0;
+    if (NetplayGetLastPingMs(&ping_ms)) {
+        ImGui::Text("Ping: %u ms", ping_ms);
+    } else {
+        ImGui::TextUnformatted("Ping: --");
+    }
     if (ImGui::Button("Cancel")) {
         NetplayStopSession();
     }
@@ -136,6 +142,7 @@ NetplayHostWindow::NetplayHostWindow()
     : Ship::GuiWindow(kHostWindowOpenCvar, false, "Netplay Host", ImVec2{460, 360}) {
     mCharacterIndex = LoadInt("gNetplay.Host.Character", 0);
     mStocks = LoadInt("gNetplay.Host.Stocks", 4);
+    mPortIndex = PortIndexFromPort(static_cast<std::uint32_t>(LoadInt("gNetplay.Host.Port", kPortChoices[0])));
     mFrameDelay = LoadInt("gNetplay.Host.FrameDelay", 2);
     mPingMs = LoadInt("gNetplay.Host.PingMs", kDefaultPingMs);
     mJitterMs = LoadInt("gNetplay.Host.JitterMs", kDefaultJitterMs);
@@ -159,6 +166,26 @@ void NetplayHostWindow::Draw()
             mStocks = std::clamp(mStocks, 1, 99);
             SaveInt("gNetplay.Host.Stocks", mStocks);
         }
+        mPortIndex = std::clamp(mPortIndex, 0, static_cast<int>(std::size(kPortChoices)) - 1);
+        char port_labels[std::size(kPortChoices)][16]{};
+        const char* port_label_ptrs[std::size(kPortChoices)]{};
+        for (std::size_t index = 0; index < std::size(kPortChoices); index++) {
+            std::snprintf(port_labels[index], sizeof(port_labels[index]), "%u", kPortChoices[index]);
+            port_label_ptrs[index] = port_labels[index];
+        }
+        if (ImGui::BeginCombo("Port", port_label_ptrs[mPortIndex])) {
+            for (int index = 0; index < static_cast<int>(std::size(kPortChoices)); index++) {
+                const bool selected = index == mPortIndex;
+                if (ImGui::Selectable(port_label_ptrs[index], selected)) {
+                    mPortIndex = index;
+                    SaveInt("gNetplay.Host.Port", static_cast<int>(kPortChoices[mPortIndex]));
+                }
+                if (selected) {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
+        }
         if (DrawDelaySlider(&mFrameDelay)) {
             SaveInt("gNetplay.Host.FrameDelay", mFrameDelay);
         }
@@ -172,6 +199,7 @@ void NetplayHostWindow::Draw()
         if (ImGui::Button("Start hosting")) {
             NetplayStartHost(static_cast<std::uint32_t>(mCharacterIndex + 1),
                              static_cast<std::uint32_t>(mStocks),
+                             kPortChoices[mPortIndex],
                              static_cast<std::uint32_t>(mFrameDelay),
                              net_sim.config);
         }
