@@ -30,6 +30,7 @@ extern int rollback_netplay_is_resim_active(void);
 // Linear Congruential Generator based on values from Microsoft Visual/Quick C/C++
 s32 sSYUtilsRandomSeed     = 1;
 s32 *sSYUtilsRandomSeedPtr = &sSYUtilsRandomSeed;
+s32 sSYUtilsVisualRandomSeed = 1;
 
 s32 sSYUtilsQSortItemSize = 0;
 s32 (*sSYUtilsQSortFuncCompare)(const void*, const void*) = NULL;
@@ -167,6 +168,16 @@ s32 syUtilsRandSeed(void)
     return *sSYUtilsRandomSeedPtr;
 }
 
+void syUtilsSetVisualRandomSeed(s32 seed)
+{
+    sSYUtilsVisualRandomSeed = seed;
+}
+
+s32 syUtilsVisualRandSeed(void)
+{
+    return sSYUtilsVisualRandomSeed;
+}
+
 /// An arg of NULL returns the seed ptr to the default seed
 void syUtilsSetRandomSeedPtr(s32 *seedptr)
 {
@@ -192,11 +203,11 @@ void syUtilsSetRandomSeedPtr(s32 *seedptr)
  * standard. Cast back to s32 for the seed write to preserve the OG bit
  * pattern (the seed is read both signed and unsigned across utils.c
  * but the bit pattern is what matters). */
-static u32 syUtilsRandStep(const char *kind, s32 range, void *caller)
+static u32 syUtilsRandStepSeed(s32 *seed_ptr, const char *kind, s32 range, void *caller)
 {
-    s32 seed_before = *sSYUtilsRandomSeedPtr;
-    u32 step = ((u32)*sSYUtilsRandomSeedPtr * 214013u) + 2531011u;
-    *sSYUtilsRandomSeedPtr = (s32)step;
+    s32 seed_before = *seed_ptr;
+    u32 step = ((u32)*seed_ptr * 214013u) + 2531011u;
+    *seed_ptr = (s32)step;
 
 #ifdef PORT
     if (rollback_crash_log_rng_info_enabled() != 0)
@@ -207,7 +218,7 @@ static u32 syUtilsRandStep(const char *kind, s32 range, void *caller)
             rollback_netplay_is_resim_active(),
             kind,
             seed_before,
-            *sSYUtilsRandomSeedPtr,
+            *seed_ptr,
             (u32)((step >> 16) & 0xFFFF),
             range,
             SYUTILS_MODULE_RVA(caller),
@@ -219,6 +230,11 @@ static u32 syUtilsRandStep(const char *kind, s32 range, void *caller)
     (void)caller;
 #endif
     return step;
+}
+
+static u32 syUtilsRandStep(const char *kind, s32 range, void *caller)
+{
+    return syUtilsRandStepSeed(sSYUtilsRandomSeedPtr, kind, range, caller);
 }
 
 u16 syUtilsRandUShort(void)
@@ -242,6 +258,27 @@ s32 syUtilsRandIntRange(s32 range)
      * overflow for large ranges. Compute in u32 for defined behavior;
      * the result fits in s32 for any sensible game-side `range`. */
     u32 step = syUtilsRandStep("i", range, SYUTILS_RETURN_ADDRESS());
+
+    return (s32)((u32)((step >> 16) & 0xFFFF) * (u32)range / 65536u);
+}
+
+u16 syUtilsRandVisualUShort(void)
+{
+    u32 step = syUtilsRandStepSeed(&sSYUtilsVisualRandomSeed, "vu", 0, SYUTILS_RETURN_ADDRESS());
+
+    return (u16)(step >> 16);
+}
+
+f32 syUtilsRandVisualFloat(void)
+{
+    u32 step = syUtilsRandStepSeed(&sSYUtilsVisualRandomSeed, "vf", 0, SYUTILS_RETURN_ADDRESS());
+
+    return ((step >> 16) & 0xFFFF) / 65536.0F;
+}
+
+s32 syUtilsRandVisualIntRange(s32 range)
+{
+    u32 step = syUtilsRandStepSeed(&sSYUtilsVisualRandomSeed, "vi", range, SYUTILS_RETURN_ADDRESS());
 
     return (s32)((u32)((step >> 16) & 0xFFFF) * (u32)range / 65536u);
 }

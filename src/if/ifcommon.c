@@ -22,34 +22,8 @@ extern void portFixupSprite(void *sprite);
 extern void portFixupBitmapArray(void *bitmaps, unsigned int count);
 extern void portFixupSpriteBitmapData(void *sprite, void *bitmaps);
 extern void portFixupRawTextureBSWAP32(void *base, size_t bytes);
-extern int rollback_netplay_is_resim_active(void);
-
-static f32 ifCommonRandFloatVisual(void)
-{
-    s32 seed = syUtilsRandSeed();
-    f32 value = syUtilsRandFloat();
-
-    if (rollback_netplay_is_resim_active() != 0)
-    {
-        syUtilsSetRandomSeed(seed);
-    }
-    return value;
-}
-
-static s32 ifCommonRandIntRangeVisual(s32 range)
-{
-    s32 seed = syUtilsRandSeed();
-    s32 value = syUtilsRandIntRange(range);
-
-    if (rollback_netplay_is_resim_active() != 0)
-    {
-        syUtilsSetRandomSeed(seed);
-    }
-    return value;
-}
-
-#define syUtilsRandFloat ifCommonRandFloatVisual
-#define syUtilsRandIntRange ifCommonRandIntRangeVisual
+#define syUtilsRandFloat syUtilsRandVisualFloat
+#define syUtilsRandIntRange syUtilsRandVisualIntRange
 
 /* Ensure a Sprite* read from reloc file data has its header, bitmap
  * array, and texel data in the correct byte order for LE rendering.

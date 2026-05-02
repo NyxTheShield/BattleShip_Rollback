@@ -2005,7 +2005,3 @@ extern "C" int rollback_effect_render_disabled(void)
     return (sRollbackNetplay.disable_vfx || sRollbackNetplay.disable_effect_render) ? 1 : 0;
 }
 
-extern "C" int rollback_visual_rng_isolated(void)
-{
-    return (sRollbackNetplay.enabled && sRollbackNetplay.battle_active) ? 1 : 0;
-}

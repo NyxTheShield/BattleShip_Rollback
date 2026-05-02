@@ -9,21 +9,7 @@ extern void port_log(const char *fmt, ...);
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_particle_info_enabled(void);
 extern int rollback_particles_disabled(void);
-extern int rollback_netplay_is_resim_active(void);
-
-static f32 lbParticleRandFloatVisual(void)
-{
-    s32 seed = syUtilsRandSeed();
-    f32 value = syUtilsRandFloat();
-
-    if (rollback_netplay_is_resim_active() != 0)
-    {
-        syUtilsSetRandomSeed(seed);
-    }
-    return value;
-}
-
-#define syUtilsRandFloat lbParticleRandFloatVisual
+#define syUtilsRandFloat syUtilsRandVisualFloat
 #endif
 
 // // // // // // // // // // // //

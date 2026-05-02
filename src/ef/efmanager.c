@@ -21,49 +21,12 @@ extern int rollback_crash_log_is_active(void);
 extern int rollback_crash_log_effect_info_enabled(void);
 extern int rollback_vfx_disabled(void);
 extern int rollback_effect_gobjs_disabled(void);
-extern int rollback_visual_rng_isolated(void);
 #endif
 
 #ifdef PORT
-static u16 efManagerRandUShortVisual(void)
-{
-    s32 seed = syUtilsRandSeed();
-    u16 value = syUtilsRandUShort();
-
-    if (rollback_visual_rng_isolated() != 0)
-    {
-        syUtilsSetRandomSeed(seed);
-    }
-    return value;
-}
-
-static f32 efManagerRandFloatVisual(void)
-{
-    s32 seed = syUtilsRandSeed();
-    f32 value = syUtilsRandFloat();
-
-    if (rollback_visual_rng_isolated() != 0)
-    {
-        syUtilsSetRandomSeed(seed);
-    }
-    return value;
-}
-
-static s32 efManagerRandIntRangeVisual(s32 range)
-{
-    s32 seed = syUtilsRandSeed();
-    s32 value = syUtilsRandIntRange(range);
-
-    if (rollback_visual_rng_isolated() != 0)
-    {
-        syUtilsSetRandomSeed(seed);
-    }
-    return value;
-}
-
-#define syUtilsRandUShort efManagerRandUShortVisual
-#define syUtilsRandFloat efManagerRandFloatVisual
-#define syUtilsRandIntRange efManagerRandIntRangeVisual
+#define syUtilsRandUShort syUtilsRandVisualUShort
+#define syUtilsRandFloat syUtilsRandVisualFloat
+#define syUtilsRandIntRange syUtilsRandVisualIntRange
 #endif
 
 // // // // // // // // // // // //
