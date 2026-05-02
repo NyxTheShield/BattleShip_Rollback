@@ -58,6 +58,7 @@ struct RollbackNetplayState {
     bool enabled;
     bool battle_active;
     bool was_battle_active;
+    bool battle_rng_seeded;
     bool allocation_failed;
     std::uint32_t host_frame;
     std::uint32_t battle_frame;
@@ -1088,6 +1089,7 @@ void rollback_log_battle_transition()
 
     if (sRollbackNetplay.battle_active) {
         sRollbackNetplay.battle_frame = 0;
+        sRollbackNetplay.battle_rng_seeded = false;
         port_diag_reset_rollback_rng();
         port_diag_reset_rollback_stage();
         rollback_clear_frame_slots();
@@ -1239,6 +1241,7 @@ void rollback_netplay_init()
     sRollbackNetplay.enabled = false;
     sRollbackNetplay.battle_active = false;
     sRollbackNetplay.was_battle_active = false;
+    sRollbackNetplay.battle_rng_seeded = false;
     sRollbackNetplay.allocation_failed = false;
     sRollbackNetplay.host_frame = 0;
     sRollbackNetplay.battle_frame = 0;
@@ -1385,6 +1388,7 @@ void rollback_netplay_shutdown()
     sRollbackNetplay.enabled = false;
     sRollbackNetplay.battle_active = false;
     sRollbackNetplay.was_battle_active = false;
+    sRollbackNetplay.battle_rng_seeded = false;
     ssb64::NetplayStopSession();
 }
 
@@ -1440,6 +1444,15 @@ void rollback_netplay_begin_frame(std::uint32_t host_frame)
 
     if (!sRollbackNetplay.battle_active) {
         return;
+    }
+
+    if (!sRollbackNetplay.rollback_simulation_active &&
+        !sRollbackNetplay.battle_rng_seeded &&
+        sRollbackNetplay.battle_frame == 0) {
+        port_diag_reset_rollback_rng();
+        sRollbackNetplay.battle_rng_seeded = true;
+        rollback_log("SSB64 rollback: reset gameplay RNG seed at first battle frame host=%u\n",
+                     sRollbackNetplay.host_frame);
     }
 
     RollbackFrameSlot& frame_slot = rollback_slot_for_frame(sRollbackNetplay.battle_frame);
@@ -1887,7 +1900,9 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
     const bool has_state_trace = rollback_trace_state(sRollbackNetplay.battle_frame, &state_trace);
 
     if (has_state_hash) {
-        if (sRollbackNetplay.recording_active && sRollbackNetplay.last_recorded_frame != sRollbackNetplay.battle_frame) {
+        if (sRollbackNetplay.recording_active &&
+            !sRollbackNetplay.rollback_simulation_active &&
+            sRollbackNetplay.last_recorded_frame != sRollbackNetplay.battle_frame) {
             if (has_state_trace && rollback_write_replay_frame(frame_slot.game_input, state_hash, state_trace)) {
                 sRollbackNetplay.last_recorded_frame = sRollbackNetplay.battle_frame;
             } else {

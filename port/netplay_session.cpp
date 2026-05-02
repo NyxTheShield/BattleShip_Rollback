@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -39,7 +40,11 @@ namespace {
 constexpr std::uint32_t kDefaultNetplayPorts[] = {7777, 7778, 7779, 7780};
 constexpr std::uint32_t kNetplayMagic = 0x42534E50u;
 constexpr std::uint32_t kNetplayStartDelayMs = 500;
+constexpr std::uint32_t kTraversalStartDelayMs = 3000;
 constexpr std::uint32_t kNetplayReceiveTimeoutMs = 1;
+constexpr const char* kTraversalHost = "nat.smash64.net";
+constexpr std::uint32_t kTraversalPort = 6364;
+constexpr const char* kTraversalProtocol = "N02TRAV1";
 constexpr std::size_t kNetplayInputHistory = 2048;
 constexpr std::size_t kNetplayMaxPadBytes = 64;
 constexpr std::uint32_t kNetplayRedundantInputFrames = 8;
@@ -108,6 +113,7 @@ std::thread sNetplayThread;
 std::atomic_bool sNetplayStop{false};
 std::string sNetplayStatus = "Idle";
 std::string sNetplayDebugRole = "netplay";
+std::string sNetplayTraversalCode;
 std::uint32_t sNetplayBoundPort = kDefaultNetplayPorts[0];
 bool sNetplayPendingStart = false;
 bool sNetplayMatchActive = false;
@@ -125,6 +131,31 @@ sockaddr_in sNetplayPeer{};
 NetplayInputSlot sNetplayInputs[2][kNetplayInputHistory]{};
 NetplayLocalInputSlot sNetplayLocalInputs[2][kNetplayInputHistory]{};
 NetplayHashSlot sNetplayHashes[kNetplayHashHistory]{};
+
+struct TraversalHostState {
+    bool enabled = false;
+    bool has_session = false;
+    std::string code;
+    std::string token;
+    std::string live_token;
+    sockaddr_in server_address{};
+    sockaddr_in peer_address{};
+    bool has_peer = false;
+    std::chrono::steady_clock::time_point next_keepalive{};
+    std::chrono::steady_clock::time_point next_punch{};
+    std::chrono::steady_clock::time_point peer_deadline{};
+};
+
+struct TraversalJoinState {
+    bool enabled = false;
+    std::string code;
+    std::string token;
+    sockaddr_in host_address{};
+    bool has_host = false;
+    std::chrono::steady_clock::time_point next_join{};
+    std::chrono::steady_clock::time_point next_punch{};
+    std::chrono::steady_clock::time_point deadline{};
+};
 
 std::filesystem::path ExeDirectory()
 {
@@ -218,6 +249,12 @@ void SetLastPing(std::uint32_t ping_ms, bool valid)
     sNetplayLastPingValid = valid;
 }
 
+void SetTraversalCode(const std::string& code)
+{
+    std::lock_guard<std::mutex> lock(sNetplayMutex);
+    sNetplayTraversalCode = code;
+}
+
 std::uint32_t ClampCharacter(std::uint32_t character)
 {
     if (character < 1) {
@@ -303,6 +340,237 @@ SocketHandle MakeUdpSocket()
         SetReceiveTimeout(socket_handle, kNetplayReceiveTimeoutMs);
     }
     return socket_handle;
+}
+
+bool ResolveIPv4(const char* host, std::uint32_t port, sockaddr_in* out_address)
+{
+    if (host == nullptr || out_address == nullptr) {
+        return false;
+    }
+
+    sockaddr_in parsed{};
+    parsed.sin_family = AF_INET;
+    parsed.sin_port = htons(static_cast<unsigned short>(port));
+    if (inet_pton(AF_INET, host, &parsed.sin_addr) == 1) {
+        *out_address = parsed;
+        return true;
+    }
+
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    addrinfo* result = nullptr;
+    const std::string port_string = std::to_string(port);
+    if (getaddrinfo(host, port_string.c_str(), &hints, &result) != 0 || result == nullptr) {
+        return false;
+    }
+
+    *out_address = *reinterpret_cast<sockaddr_in*>(result->ai_addr);
+    freeaddrinfo(result);
+    return true;
+}
+
+std::string NormalizeTraversalCode(const std::string& input)
+{
+    std::string compact;
+    compact.reserve(input.size());
+    for (char character : input) {
+        if (character == ' ' || character == '\t' || character == '\r' || character == '\n') {
+            continue;
+        }
+        if (character >= 'a' && character <= 'z') {
+            character = static_cast<char>(character - 'a' + 'A');
+        }
+        compact.push_back(character);
+    }
+
+    if (compact.find('@') != std::string::npos) {
+        return compact;
+    }
+
+    std::size_t prefix_length = 0;
+    while (prefix_length < compact.size() &&
+           ((compact[prefix_length] >= 'A' && compact[prefix_length] <= 'Z'))) {
+        prefix_length++;
+    }
+    if (prefix_length >= 3 && prefix_length < compact.size()) {
+        char separator = compact[prefix_length];
+        if (separator == '-' || separator == '_' || separator == '#') {
+            compact[prefix_length] = '@';
+        } else if (separator >= '0' && separator <= '9') {
+            compact.insert(prefix_length, 1, '@');
+        }
+    }
+    return compact;
+}
+
+bool SendTraversalPacket(SocketHandle socket_handle, const sockaddr_in& address, const std::string& message)
+{
+    return sendto(socket_handle,
+                  message.c_str(),
+                  static_cast<int>(message.size()),
+                  0,
+                  reinterpret_cast<const sockaddr*>(&address),
+                  sizeof(address)) > 0;
+}
+
+void SendTraversalPunch(SocketHandle socket_handle, const sockaddr_in& address, const std::string& token)
+{
+    if (token.empty()) {
+        return;
+    }
+    const std::string message = std::string(kTraversalProtocol) + "|PUNCH|" + token;
+    for (int index = 0; index < 10; index++) {
+        SendTraversalPacket(socket_handle, address, message);
+    }
+}
+
+void FormatAddress(const sockaddr_in& address, char* out_text, std::size_t out_size)
+{
+    if (out_text == nullptr || out_size == 0) {
+        return;
+    }
+    char ip[64]{};
+    inet_ntop(AF_INET, &address.sin_addr, ip, sizeof(ip));
+    std::snprintf(out_text, out_size, "%s:%u", ip, ntohs(address.sin_port));
+}
+
+bool ParseTraversalEndpoint(char** parts, int part_count, int token_index, int ip_index, int port_index,
+                            std::string* out_token, sockaddr_in* out_address)
+{
+    if (part_count <= port_index || out_token == nullptr || out_address == nullptr) {
+        return false;
+    }
+    const int port = std::atoi(parts[port_index]);
+    if (port <= 0 || port > 65535) {
+        return false;
+    }
+    sockaddr_in address{};
+    if (!ResolveIPv4(parts[ip_index], static_cast<std::uint32_t>(port), &address)) {
+        return false;
+    }
+    *out_token = parts[token_index];
+    *out_address = address;
+    return true;
+}
+
+void LogPacketHex(const char* prefix, const std::uint8_t* bytes, int byte_count)
+{
+    char hex[128]{};
+    int offset = 0;
+    const int limit = std::min(byte_count, 24);
+    for (int index = 0; index < limit && offset < static_cast<int>(sizeof(hex)); index++) {
+        offset += std::snprintf(hex + offset, sizeof(hex) - offset, "%02x%s", bytes[index], index + 1 < limit ? " " : "");
+    }
+    NetplayDebugLog("%s n=%d hex=%s\n", prefix, byte_count, hex);
+}
+
+const char* FindTraversalPayload(const char* buffer, int byte_count)
+{
+    if (buffer == nullptr || byte_count <= 0) {
+        return nullptr;
+    }
+    const std::size_t protocol_length = std::strlen(kTraversalProtocol);
+    for (int offset = 0; offset + static_cast<int>(protocol_length) <= byte_count; offset++) {
+        if (std::memcmp(buffer + offset, kTraversalProtocol, protocol_length) == 0) {
+            return buffer + offset;
+        }
+    }
+    return nullptr;
+}
+
+bool HandleTraversalPacket(const char* buffer,
+                           int byte_count,
+                           TraversalHostState* host_state,
+                           TraversalJoinState* join_state,
+                           SocketHandle socket_handle)
+{
+    const char* payload = FindTraversalPayload(buffer, byte_count);
+    if (payload == nullptr) {
+        return false;
+    }
+
+    char parse_buffer[256]{};
+    const int payload_offset = static_cast<int>(payload - buffer);
+    const int payload_size = std::min<int>(byte_count - payload_offset, static_cast<int>(sizeof(parse_buffer) - 1));
+    std::memcpy(parse_buffer, payload, payload_size);
+    parse_buffer[payload_size] = '\0';
+    char* parts[8]{};
+    int part_count = 0;
+    parts[part_count++] = parse_buffer;
+    for (char* cursor = parse_buffer; *cursor != '\0' && part_count < 8; cursor++) {
+        if (*cursor == '|') {
+            *cursor = '\0';
+            parts[part_count++] = cursor + 1;
+        }
+    }
+    if (part_count < 2) {
+        return true;
+    }
+
+    const char* type = parts[1];
+    if (host_state != nullptr && std::strcmp(type, "CLAIMOK") == 0 && part_count >= 4) {
+        host_state->code = NormalizeTraversalCode(parts[2]);
+        host_state->token = parts[3];
+        SetTraversalCode(host_state->code);
+        NetplayDebugLog("TC code=%s\n", host_state->code.c_str());
+        SendTraversalPacket(socket_handle,
+                            host_state->server_address,
+                            std::string(kTraversalProtocol) + "|CLAIMACK|" + host_state->token);
+        return true;
+    }
+    if (host_state != nullptr && std::strcmp(type, "HOSTOK") == 0 && part_count >= 6) {
+        host_state->code = NormalizeTraversalCode(parts[2]);
+        host_state->live_token = parts[3];
+        host_state->has_session = true;
+        host_state->next_keepalive = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        SetTraversalCode(host_state->code);
+        SetStatus("Waiting for connection code " + host_state->code);
+        NetplayDebugLog("TO code=%s\n", host_state->code.c_str());
+        return true;
+    }
+    if (host_state != nullptr && std::strcmp(type, "PEER") == 0 && part_count >= 5) {
+        std::string token;
+        sockaddr_in peer_address{};
+        if (ParseTraversalEndpoint(parts, part_count, 2, 3, 4, &token, &peer_address) &&
+            (host_state->live_token.empty() || token == host_state->live_token)) {
+            host_state->has_peer = true;
+            host_state->peer_address = peer_address;
+            host_state->peer_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            host_state->next_punch = {};
+                SendTraversalPunch(socket_handle, peer_address, token);
+                NetplayDebugLog("TP peer_port=%u\n", ntohs(peer_address.sin_port));
+        }
+        return true;
+    }
+    if (join_state != nullptr && std::strcmp(type, "HOST") == 0 && part_count >= 5) {
+        std::string token;
+        sockaddr_in host_address{};
+        if (ParseTraversalEndpoint(parts, part_count, 2, 3, 4, &token, &host_address)) {
+            join_state->token = token;
+            join_state->host_address = host_address;
+            join_state->has_host = true;
+            join_state->next_join = {};
+            join_state->next_punch = {};
+            SendTraversalPunch(socket_handle, host_address, token);
+            char endpoint[96]{};
+            FormatAddress(host_address, endpoint, sizeof(endpoint));
+            NetplayDebugLog("TH host=%s\n", endpoint);
+        }
+        return true;
+    }
+    if (std::strcmp(type, "ERR") == 0 && part_count >= 3) {
+        NetplayDebugLog("TE reason=%s\n", parts[2]);
+        if (join_state != nullptr) {
+            SetStatus(std::string("Traversal failed: ") + parts[2]);
+        }
+        return true;
+    }
+    if (std::strcmp(type, "PUNCH") == 0) {
+        NetplayDebugLog("TU punch\n");
+        return true;
+    }
+    return true;
 }
 
 NetplayInputSlot& InputSlot(std::uint32_t frame, std::uint32_t player_index)
@@ -706,7 +974,11 @@ bool MeasureHostPing(SocketHandle socket_handle, const sockaddr_in& host_address
     return false;
 }
 
-void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t port, std::uint32_t frame_delay)
+void HostThread(std::uint32_t character,
+                std::uint32_t stocks,
+                std::uint32_t port,
+                std::uint32_t frame_delay,
+                bool use_traversal)
 {
     if (!InitSockets()) {
         SetStatus("Host failed: socket init failed");
@@ -728,11 +1000,60 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t por
     }
 
     SetBoundPort(port);
-    SetStatus("Waiting for connection");
+    TraversalHostState traversal{};
+    traversal.enabled = use_traversal;
+    if (use_traversal) {
+        if (!ResolveIPv4(kTraversalHost, kTraversalPort, &traversal.server_address)) {
+            SetStatus("Traversal failed: server lookup");
+            CloseSocket(socket_handle);
+            ShutdownSockets();
+            return;
+        }
+        SetStatus("Claiming connect code");
+        NetplayDebugLog("TL host=%s port=%u\n", kTraversalHost, kTraversalPort);
+    } else {
+        SetStatus("Waiting for connection");
+    }
     NetplayDebugLog("HL port=%u\n", port);
     port_log("SSB64 netplay: hosting on UDP port %u\n", port);
 
+    auto next_claim_time = std::chrono::steady_clock::now();
+    auto next_open_time = std::chrono::steady_clock::now();
+    int claim_attempts = 0;
+
     while (!sNetplayStop.load()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (traversal.enabled) {
+            if (traversal.token.empty()) {
+                if (now >= next_claim_time) {
+                    SendTraversalPacket(socket_handle, traversal.server_address, std::string(kTraversalProtocol) + "|CLAIM|AUTO");
+                    claim_attempts++;
+                    NetplayDebugLog("TQ claim=%d\n", claim_attempts);
+                    next_claim_time = now + std::chrono::seconds(2);
+                }
+            } else if (!traversal.has_session) {
+                if (now >= next_open_time) {
+                    SendTraversalPacket(socket_handle,
+                                        traversal.server_address,
+                                        std::string(kTraversalProtocol) + "|HOSTOPEN|" + traversal.token);
+                    NetplayDebugLog("TQ open\n");
+                    next_open_time = now + std::chrono::seconds(2);
+                }
+            } else if (now >= traversal.next_keepalive) {
+                SendTraversalPacket(socket_handle,
+                                    traversal.server_address,
+                                    std::string(kTraversalProtocol) + "|HOSTKEEP|" + traversal.token);
+                traversal.next_keepalive = now + std::chrono::seconds(10);
+            }
+            if (traversal.has_peer &&
+                traversal.peer_deadline.time_since_epoch().count() != 0 &&
+                now < traversal.peer_deadline &&
+                (traversal.next_punch.time_since_epoch().count() == 0 || now >= traversal.next_punch)) {
+                SendTraversalPunch(socket_handle, traversal.peer_address, traversal.live_token);
+                traversal.next_punch = now + std::chrono::milliseconds(100);
+            }
+        }
+
         char buffer[256]{};
         sockaddr_in peer_address{};
 #ifdef _WIN32
@@ -746,6 +1067,9 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t por
             continue;
         }
         buffer[received] = '\0';
+        if (HandleTraversalPacket(buffer, received, traversal.enabled ? &traversal : nullptr, nullptr, socket_handle)) {
+            continue;
+        }
         char peer_ip[64]{};
         inet_ntop(AF_INET, &peer_address.sin_addr, peer_ip, sizeof(peer_ip));
         NetplayDebugLog("HJ from=%s:%u n=%d msg=%.24s\n",
@@ -753,6 +1077,9 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t por
                         ntohs(peer_address.sin_port),
                         received,
                         buffer);
+        if (traversal.enabled && ntohs(peer_address.sin_port) == kTraversalPort) {
+            LogPacketHex("TX unknown", reinterpret_cast<const std::uint8_t*>(buffer), received);
+        }
 
         std::uint32_t ping_nonce = 0;
         if (ParsePing(buffer, &ping_nonce)) {
@@ -841,6 +1168,9 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t por
             if (attempt == 0) {
                 first_go_send_time = send_time;
             }
+            if (traversal.enabled && traversal.has_peer) {
+                SendTraversalPunch(socket_handle, peer_address, traversal.live_token);
+            }
             sendto(socket_handle, go_message, static_cast<int>(std::strlen(go_message)), 0,
                    reinterpret_cast<sockaddr*>(&peer_address), peer_length);
 
@@ -885,6 +1215,13 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t por
             SetStatus("Waiting for connection");
             continue;
         }
+        if (traversal.enabled && !traversal.live_token.empty()) {
+            SendTraversalPacket(socket_handle,
+                                traversal.server_address,
+                                std::string(kTraversalProtocol) + "|HOSTCLOSE|" + traversal.token);
+            traversal.has_session = false;
+            traversal.live_token.clear();
+        }
 
         SetStatus("Match synced; starting");
         std::uint32_t rtt_ms = 0;
@@ -894,7 +1231,7 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t por
             rtt_ms = static_cast<std::uint32_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(go_ack_time - first_go_send_time).count());
         }
-        const std::uint32_t commit_delay_ms = kNetplayStartDelayMs;
+        const std::uint32_t commit_delay_ms = traversal.enabled ? kTraversalStartDelayMs : kNetplayStartDelayMs;
         const std::uint32_t host_wait_ms = commit_delay_ms;
         char commit_message[128]{};
         std::snprintf(commit_message, sizeof(commit_message), "BSNP1 COMMIT %08x %u",
@@ -935,7 +1272,8 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t por
 void JoinThread(std::string ip,
                 std::uint32_t port,
                 std::uint32_t character,
-                std::uint32_t frame_delay)
+                std::uint32_t frame_delay,
+                bool use_traversal)
 {
     if (!InitSockets()) {
         SetStatus("Join failed: socket init failed");
@@ -950,29 +1288,96 @@ void JoinThread(std::string ip,
     }
 
     sockaddr_in host_address{};
-    host_address.sin_family = AF_INET;
-    host_address.sin_port = htons(static_cast<unsigned short>(port));
-    if (inet_pton(AF_INET, ip.c_str(), &host_address.sin_addr) != 1) {
-        NetplayDebugLog("JI bad_ip=%s\n", ip.c_str());
-        SetStatus("Join failed: invalid IP");
-        CloseSocket(socket_handle);
-        ShutdownSockets();
-        return;
+    TraversalJoinState traversal{};
+    traversal.enabled = use_traversal;
+    traversal.code = NormalizeTraversalCode(ip);
+    sockaddr_in traversal_server{};
+    if (use_traversal) {
+        if (traversal.code.empty()) {
+            SetStatus("Join failed: missing code");
+            CloseSocket(socket_handle);
+            ShutdownSockets();
+            return;
+        }
+        if (!ResolveIPv4(kTraversalHost, kTraversalPort, &traversal_server)) {
+            SetStatus("Traversal failed: server lookup");
+            CloseSocket(socket_handle);
+            ShutdownSockets();
+            return;
+        }
+        traversal.next_join = std::chrono::steady_clock::now();
+        traversal.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        SetStatus("Resolving connect code");
+        NetplayDebugLog("TJ code=%s host=%s port=%u\n", traversal.code.c_str(), kTraversalHost, kTraversalPort);
+    } else {
+        if (!ResolveIPv4(ip.c_str(), port, &host_address)) {
+            NetplayDebugLog("JI bad_ip=%s\n", ip.c_str());
+            SetStatus("Join failed: invalid IP");
+            CloseSocket(socket_handle);
+            ShutdownSockets();
+            return;
+        }
     }
 
     SetBoundPort(port);
     SetStatus("Waiting for connection");
-    port_log("SSB64 netplay: joining %s:%u\n", ip.c_str(), port);
+    port_log("SSB64 netplay: joining %s:%u traversal=%d\n", ip.c_str(), port, use_traversal ? 1 : 0);
     NetplayDebugLog("JL ip=%s port=%u\n", ip.c_str(), port);
 
-    SetStatus("Pinging host");
-    std::uint32_t measured_ping_ms = 0;
-    if (MeasureHostPing(socket_handle, host_address, &measured_ping_ms)) {
-        SetLastPing(measured_ping_ms, true);
-        SetStatus("Waiting for connection");
-    } else {
+    if (use_traversal) {
+        while (!sNetplayStop.load() && !traversal.has_host) {
+            const auto now = std::chrono::steady_clock::now();
+            if (traversal.deadline.time_since_epoch().count() != 0 && now >= traversal.deadline) {
+                SetStatus("Traversal failed: timeout");
+                NetplayDebugLog("TT join_timeout\n");
+                CloseSocket(socket_handle);
+                ShutdownSockets();
+                return;
+            }
+            if (traversal.next_join.time_since_epoch().count() == 0 || now >= traversal.next_join) {
+                const std::uint32_t nonce = static_cast<std::uint32_t>(
+                    now.time_since_epoch().count() & 0xffffffffu);
+                const std::string message = std::string(kTraversalProtocol) + "|JOIN|" + traversal.code + "|" + std::to_string(nonce);
+                SendTraversalPacket(socket_handle, traversal_server, message);
+                traversal.next_join = now + std::chrono::seconds(3);
+                NetplayDebugLog("TQ join\n");
+            }
+
+            char buffer[256]{};
+            sockaddr_in from_address{};
+#ifdef _WIN32
+            int from_length = sizeof(from_address);
+#else
+            socklen_t from_length = sizeof(from_address);
+#endif
+            const int received = recvfrom(socket_handle, buffer, sizeof(buffer) - 1, 0,
+                                          reinterpret_cast<sockaddr*>(&from_address), &from_length);
+            if (received > 0) {
+                buffer[received] = '\0';
+                if (!HandleTraversalPacket(buffer, received, nullptr, &traversal, socket_handle)) {
+                    LogPacketHex("TX unknown", reinterpret_cast<const std::uint8_t*>(buffer), received);
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        host_address = traversal.host_address;
+        port = ntohs(host_address.sin_port);
+        SetStatus("Punching host");
+    }
+
+    if (use_traversal) {
         SetLastPing(0, false);
-        SetStatus("Ping failed; connecting");
+        SetStatus("Connecting via traversal");
+    } else {
+        SetStatus("Pinging host");
+        std::uint32_t measured_ping_ms = 0;
+        if (MeasureHostPing(socket_handle, host_address, &measured_ping_ms)) {
+            SetLastPing(measured_ping_ms, true);
+            SetStatus("Waiting for connection");
+        } else {
+            SetLastPing(0, false);
+            SetStatus("Ping failed; connecting");
+        }
     }
 
     char join_message[128]{};
@@ -985,11 +1390,19 @@ void JoinThread(std::string ip,
     char go_ack_message[64]{};
     std::snprintf(go_ack_message, sizeof(go_ack_message), "BSNP1 GOACK %08x", kNetplayMagic);
 
+    NetplayStartInfo cached_start{};
+    bool has_cached_start = false;
     while (!sNetplayStop.load()) {
+        const auto join_loop_now = std::chrono::steady_clock::now();
+        if (use_traversal && traversal.has_host &&
+            (traversal.next_punch.time_since_epoch().count() == 0 || join_loop_now >= traversal.next_punch)) {
+            SendTraversalPunch(socket_handle, host_address, traversal.token);
+            traversal.next_punch = join_loop_now + std::chrono::milliseconds(100);
+        }
         const int join_sent = sendto(socket_handle, join_message, static_cast<int>(std::strlen(join_message)), 0,
                                      reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
         static int join_log_count = 0;
-        if (join_sent <= 0 || join_log_count < 5) {
+        if (join_sent <= 0 || join_log_count < 20 || (join_log_count % 60) == 0) {
             NetplayDebugLog("JS n=%d err=%d\n", join_sent, join_sent <= 0 ? LastSocketError() : 0);
             join_log_count++;
         }
@@ -1007,6 +1420,9 @@ void JoinThread(std::string ip,
             continue;
         }
         buffer[received] = '\0';
+        if (HandleTraversalPacket(buffer, received, nullptr, use_traversal ? &traversal : nullptr, socket_handle)) {
+            continue;
+        }
         char from_ip[64]{};
         inet_ntop(AF_INET, &from_address.sin_addr, from_ip, sizeof(from_ip));
         NetplayDebugLog("JR from=%s:%u n=%d msg=%.24s\n",
@@ -1016,21 +1432,48 @@ void JoinThread(std::string ip,
                         buffer);
 
         NetplayStartInfo start{};
-        if (!ParseStart(buffer, &start)) {
+        std::uint32_t early_go_delay_ms = 0;
+        const bool got_go_before_start = has_cached_start && ParseGo(buffer, &early_go_delay_ms);
+        if (got_go_before_start) {
+            start = cached_start;
+        } else if (received >= static_cast<int>(offsetof(NetplayInputPacket, pad)) &&
+                   std::memcmp(buffer, "BNI1", 4) == 0) {
+            auto* input_packet = reinterpret_cast<NetplayInputPacket*>(buffer);
+            if (ntohl(input_packet->magic) == kNetplayMagic) {
+                StoreRemoteInput(*input_packet);
+            }
+            continue;
+        } else if (received >= static_cast<int>(sizeof(NetplayHashPacket)) &&
+                   std::memcmp(buffer, "BNH1", 4) == 0) {
+            auto* hash_packet = reinterpret_cast<NetplayHashPacket*>(buffer);
+            if (ntohl(hash_packet->magic) == kNetplayMagic) {
+                StoreRemoteHash(*hash_packet);
+            }
+            continue;
+        } else if (!ParseStart(buffer, &start)) {
             NetplayDebugLog("JR bad\n");
             continue;
         }
         start.frame_delay = ClampDelay(frame_delay);
+        cached_start = start;
+        has_cached_start = true;
 
         PublishSocket(socket_handle, host_address);
         SetStatus("Syncing match");
-        std::uint32_t start_delay_ms = kNetplayStartDelayMs;
-        bool got_go = false;
+        std::uint32_t start_delay_ms = got_go_before_start ? early_go_delay_ms : kNetplayStartDelayMs;
+        bool got_go = got_go_before_start;
         for (int ack_attempt = 0; ack_attempt < 8; ack_attempt++) {
             sendto(socket_handle, ack_message, static_cast<int>(std::strlen(ack_message)), 0,
                    reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
         }
-        for (int attempt = 0; attempt < 120 && !sNetplayStop.load(); attempt++) {
+        if (got_go_before_start) {
+            NetplayDebugLog("JG recovered wait=%u\n", start_delay_ms);
+            for (int ack_attempt = 0; ack_attempt < 8; ack_attempt++) {
+                sendto(socket_handle, go_ack_message, static_cast<int>(std::strlen(go_ack_message)), 0,
+                       reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
+            }
+        }
+        for (int attempt = 0; !got_go && attempt < 120 && !sNetplayStop.load(); attempt++) {
             sendto(socket_handle, ack_message, static_cast<int>(std::strlen(ack_message)), 0,
                    reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
 
@@ -1203,9 +1646,33 @@ bool NetplayStartHost(std::uint32_t character,
         sNetplayBoundPort = port;
         sNetplayLastPingValid = false;
         sNetplayLastPingMs = 0;
+        sNetplayTraversalCode.clear();
     }
     ClearInputHistory();
-    sNetplayThread = std::thread(HostThread, character, stocks, port, frame_delay);
+    sNetplayThread = std::thread(HostThread, character, stocks, port, frame_delay, false);
+    return true;
+}
+
+bool NetplayStartHostTraversal(std::uint32_t character,
+                               std::uint32_t stocks,
+                               std::uint32_t port,
+                               std::uint32_t frame_delay)
+{
+    StopThread();
+    ResetNetplayDebugLog("host");
+    {
+        std::lock_guard<std::mutex> lock(sNetplayMutex);
+        sNetplayPendingStart = false;
+        sNetplayMatchActive = false;
+        sNetplayStatus = "Starting traversal host";
+        sNetplayBoundPort = port;
+        sNetplayLastPingValid = false;
+        sNetplayLastPingMs = 0;
+        sNetplayTraversalCode.clear();
+        sNetplayTraversalCode.clear();
+    }
+    ClearInputHistory();
+    sNetplayThread = std::thread(HostThread, character, stocks, port, frame_delay, true);
     return true;
 }
 
@@ -1230,7 +1697,33 @@ bool NetplayStartJoin(const char* ip,
         sNetplayLastPingMs = 0;
     }
     ClearInputHistory();
-    sNetplayThread = std::thread(JoinThread, std::string(ip), port, character, frame_delay);
+    sNetplayThread = std::thread(JoinThread, std::string(ip), port, character, frame_delay, false);
+    return true;
+}
+
+bool NetplayStartJoinTraversal(const char* code,
+                               std::uint32_t port,
+                               std::uint32_t character,
+                               std::uint32_t frame_delay)
+{
+    if (code == nullptr || code[0] == '\0') {
+        SetStatus("Join failed: missing code");
+        return false;
+    }
+    StopThread();
+    ResetNetplayDebugLog("client");
+    {
+        std::lock_guard<std::mutex> lock(sNetplayMutex);
+        sNetplayPendingStart = false;
+        sNetplayMatchActive = false;
+        sNetplayStatus = "Starting traversal join";
+        sNetplayBoundPort = port;
+        sNetplayLastPingValid = false;
+        sNetplayLastPingMs = 0;
+        sNetplayTraversalCode.clear();
+    }
+    ClearInputHistory();
+    sNetplayThread = std::thread(JoinThread, std::string(code), port, character, frame_delay, true);
     return true;
 }
 
@@ -1242,6 +1735,7 @@ void NetplayStopSession()
         sNetplayMatchActive = false;
         sNetplayPendingStart = false;
         sNetplayStatus = "Idle";
+        sNetplayTraversalCode.clear();
     }
 }
 
@@ -1504,6 +1998,14 @@ const char* NetplayGetStatus()
     static thread_local std::string status;
     status = sNetplayStatus;
     return status.c_str();
+}
+
+const char* NetplayGetTraversalCode()
+{
+    std::lock_guard<std::mutex> lock(sNetplayMutex);
+    static thread_local std::string status_copy;
+    status_copy = sNetplayTraversalCode;
+    return status_copy.c_str();
 }
 
 std::uint32_t NetplayGetBoundPort()

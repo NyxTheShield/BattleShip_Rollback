@@ -42,11 +42,13 @@ s32 port_diag_is_vs_battle_playable(void)
 void port_diag_reset_rollback_rng(void)
 {
 	syUtilsSetRandomSeed(0x5EED1234);
+	syUtilsSetVisualRandomSeed(0x5EED1234);
 }
 
 void port_diag_set_rollback_rng(s32 seed)
 {
 	syUtilsSetRandomSeed(seed);
+	syUtilsSetVisualRandomSeed(seed);
 }
 
 void port_diag_reset_rollback_stage(void)

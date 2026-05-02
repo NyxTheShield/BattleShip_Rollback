@@ -4,6 +4,7 @@
 #include "../rollback_netplay.h"
 
 #include <imgui.h>
+#include <SDL2/SDL.h>
 #include <ship/Context.h>
 #include <ship/config/ConsoleVariable.h>
 #include <ship/window/Window.h>
@@ -35,6 +36,7 @@ constexpr const char* kCharacterNames[] = {
 constexpr std::uint32_t kPortChoices[] = {7777, 7778, 7779, 7780};
 constexpr const char* kHostWindowOpenCvar = "gOpenWindows.NetplayHost";
 constexpr const char* kJoinWindowOpenCvar = "gOpenWindows.NetplayJoin";
+constexpr const char* kConnectionModes[] = {"Direct", "Traversal code"};
 
 std::shared_ptr<Ship::ConsoleVariable> Cvars()
 {
@@ -157,10 +159,27 @@ void NetplayHostWindow::Draw()
         }
 
         if (ImGui::Button("Start hosting")) {
-            NetplayStartHost(static_cast<std::uint32_t>(mCharacterIndex + 1),
-                             static_cast<std::uint32_t>(mStocks),
-                             kPortChoices[mPortIndex],
-                             static_cast<std::uint32_t>(mFrameDelay));
+            mCopyTraversalCodePending = true;
+            mLastTraversalCode[0] = '\0';
+            NetplayStartHostTraversal(static_cast<std::uint32_t>(mCharacterIndex + 1),
+                                      static_cast<std::uint32_t>(mStocks),
+                                      kPortChoices[mPortIndex],
+                                      static_cast<std::uint32_t>(mFrameDelay));
+        }
+
+        const char* traversalCode = NetplayGetTraversalCode();
+        if (traversalCode != nullptr && traversalCode[0] != '\0') {
+            if (std::strcmp(mLastTraversalCode, traversalCode) != 0) {
+                std::snprintf(mLastTraversalCode, sizeof(mLastTraversalCode), "%s", traversalCode);
+                if (mCopyTraversalCodePending) {
+                    SDL_SetClipboardText(mLastTraversalCode);
+                    mCopyTraversalCodePending = false;
+                }
+            }
+            ImGui::TextUnformatted("Connect code");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(180.0f);
+            ImGui::InputText("##TraversalCode", mLastTraversalCode, sizeof(mLastTraversalCode), ImGuiInputTextFlags_ReadOnly);
         }
 
         DrawStatus();
@@ -172,6 +191,8 @@ void NetplayHostWindow::Draw()
 NetplayJoinWindow::NetplayJoinWindow()
     : Ship::GuiWindow(kJoinWindowOpenCvar, false, "Netplay Join", ImVec2{480, 420}) {
     std::snprintf(mIpAddress, sizeof(mIpAddress), "%s", Cvars()->GetString("gNetplay.Join.IpAddress", "127.0.0.1"));
+    std::snprintf(mTraversalCode, sizeof(mTraversalCode), "%s", Cvars()->GetString("gNetplay.Join.TraversalCode", ""));
+    mConnectionMode = LoadInt("gNetplay.Join.ConnectionMode", 0);
     mPortIndex = PortIndexFromPort(static_cast<std::uint32_t>(LoadInt("gNetplay.Join.Port", kPortChoices[0])));
     mCharacterIndex = LoadInt("gNetplay.Join.Character", 0);
     mFrameDelay = LoadInt("gNetplay.Join.FrameDelay", 2);
@@ -186,8 +207,15 @@ void NetplayJoinWindow::Draw()
     ImGui::SetNextWindowSize(ImVec2{480, 420}, ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Netplay Join", &mIsVisible)) {
         ImGui::TextWrapped("Join a rollback netplay room. You will be Player 2.");
-        if (ImGui::InputText("IP", mIpAddress, sizeof(mIpAddress))) {
+        mConnectionMode = std::clamp(mConnectionMode, 0, static_cast<int>(std::size(kConnectionModes)) - 1);
+        if (ImGui::Combo("Connection", &mConnectionMode, kConnectionModes, static_cast<int>(std::size(kConnectionModes)))) {
+            SaveInt("gNetplay.Join.ConnectionMode", mConnectionMode);
+        }
+        if (mConnectionMode == 0 && ImGui::InputText("IP", mIpAddress, sizeof(mIpAddress))) {
             SaveString("gNetplay.Join.IpAddress", mIpAddress);
+        }
+        if (mConnectionMode == 1 && ImGui::InputText("Code", mTraversalCode, sizeof(mTraversalCode))) {
+            SaveString("gNetplay.Join.TraversalCode", mTraversalCode);
         }
         mPortIndex = std::clamp(mPortIndex, 0, static_cast<int>(std::size(kPortChoices)) - 1);
         const char* port_preview = nullptr;
@@ -219,10 +247,17 @@ void NetplayJoinWindow::Draw()
         }
 
         if (ImGui::Button("Connect")) {
-            NetplayStartJoin(mIpAddress,
-                             kPortChoices[mPortIndex],
-                             static_cast<std::uint32_t>(mCharacterIndex + 1),
-                             static_cast<std::uint32_t>(mFrameDelay));
+            if (mConnectionMode == 1) {
+                NetplayStartJoinTraversal(mTraversalCode,
+                                          kPortChoices[mPortIndex],
+                                          static_cast<std::uint32_t>(mCharacterIndex + 1),
+                                          static_cast<std::uint32_t>(mFrameDelay));
+            } else {
+                NetplayStartJoin(mIpAddress,
+                                 kPortChoices[mPortIndex],
+                                 static_cast<std::uint32_t>(mCharacterIndex + 1),
+                                 static_cast<std::uint32_t>(mFrameDelay));
+            }
         }
 
         DrawStatus();
