@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -119,10 +120,12 @@ bool sNetplayPendingStart = false;
 bool sNetplayMatchActive = false;
 bool sNetplayPeerValid = false;
 bool sNetplayHasMispredict = false;
+bool sNetplayLoggedFirstHashMismatch = false;
 bool sNetplayHasLatestRemoteFrame[2]{};
 std::uint32_t sNetplayMispredictFrame = 0;
 std::uint32_t sNetplayLatestRemoteFrame[2]{};
-std::uint32_t sNetplayOutboundJitterMs = 0;
+NetplayNetworkSimConfig sNetplayNetworkSim{};
+std::mt19937 sNetplayRandom{std::random_device{}()};
 NetplayStartInfo sNetplayStart{};
 SocketHandle sNetplaySocket = kInvalidSocket;
 sockaddr_in sNetplayPeer{};
@@ -331,6 +334,7 @@ void ClearInputHistory()
     std::memset(sNetplayLatestRemoteFrame, 0, sizeof(sNetplayLatestRemoteFrame));
     sNetplayHasMispredict = false;
     sNetplayMispredictFrame = 0;
+    sNetplayLoggedFirstHashMismatch = false;
 }
 
 void PublishSocket(SocketHandle socket_handle, const sockaddr_in& peer_address)
@@ -355,21 +359,75 @@ void ClearPendingSendsLocked()
     std::memset(sNetplayPendingSends, 0, sizeof(sNetplayPendingSends));
 }
 
-void SetOutboundJitter(std::uint32_t jitter_ms)
+std::uint32_t ClampPercent(std::uint32_t value)
 {
-    std::lock_guard<std::mutex> lock(sNetplaySocketMutex);
-    sNetplayOutboundJitterMs = jitter_ms;
-    ClearPendingSendsLocked();
+    return std::min<std::uint32_t>(value, 100);
 }
 
-bool QueuePendingSendLocked(const NetplayInputPacket& packet, std::size_t packet_size, std::uint32_t jitter_ms)
+NetplayNetworkSimConfig ClampNetSim(NetplayNetworkSimConfig net_sim)
 {
+    net_sim.base_delay_ms = std::min<std::uint32_t>(net_sim.base_delay_ms, 1000);
+    net_sim.jitter_ms = std::min<std::uint32_t>(net_sim.jitter_ms, 1000);
+    net_sim.loss_percent = ClampPercent(net_sim.loss_percent);
+    return net_sim;
+}
+
+void SetNetworkSim(NetplayNetworkSimConfig net_sim)
+{
+    std::lock_guard<std::mutex> lock(sNetplaySocketMutex);
+    sNetplayNetworkSim = ClampNetSim(net_sim);
+    ClearPendingSendsLocked();
+    NetplayDebugLog("NS base=%u jit=%u loss=%u\n",
+                    sNetplayNetworkSim.base_delay_ms,
+                    sNetplayNetworkSim.jitter_ms,
+                    sNetplayNetworkSim.loss_percent);
+}
+
+bool ShouldDropInputPacketLocked()
+{
+    if (sNetplayNetworkSim.loss_percent == 0) {
+        return false;
+    }
+    std::uniform_int_distribution<std::uint32_t> distribution(1, 100);
+    return distribution(sNetplayRandom) <= sNetplayNetworkSim.loss_percent;
+}
+
+std::uint32_t InputPacketDelayMsLocked()
+{
+    std::uint32_t delay_ms = sNetplayNetworkSim.base_delay_ms;
+    if (sNetplayNetworkSim.jitter_ms != 0) {
+        std::uniform_int_distribution<std::uint32_t> distribution(0, sNetplayNetworkSim.jitter_ms);
+        delay_ms += distribution(sNetplayRandom);
+    }
+    return delay_ms;
+}
+
+bool QueuePendingSendLocked(const NetplayInputPacket& packet, std::size_t packet_size, std::uint32_t delay_ms)
+{
+    const auto due = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms);
+    const std::uint32_t frame = packet.frame;
+    const std::uint32_t player_index = packet.player_index;
+
+    for (NetplayPendingSend& pending : sNetplayPendingSends) {
+        if (!pending.active ||
+            pending.packet.frame != frame ||
+            pending.packet.player_index != player_index) {
+            continue;
+        }
+        pending.packet = packet;
+        pending.packet_size = packet_size;
+        if (due < pending.due) {
+            pending.due = due;
+        }
+        return true;
+    }
+
     for (NetplayPendingSend& pending : sNetplayPendingSends) {
         if (pending.active) {
             continue;
         }
         pending.active = true;
-        pending.due = std::chrono::steady_clock::now() + std::chrono::milliseconds(jitter_ms);
+        pending.due = due;
         pending.packet = packet;
         pending.packet_size = packet_size;
         return true;
@@ -384,14 +442,21 @@ void FlushPendingSendsLocked()
     }
 
     const auto now = std::chrono::steady_clock::now();
+    std::uint32_t flushed_count = 0;
+    std::uint32_t sent_count = 0;
+    std::uint32_t failed_count = 0;
+    std::uint32_t active_count = 0;
+    std::uint32_t first_frame = 0;
+    std::uint32_t last_frame = 0;
     for (NetplayPendingSend& pending : sNetplayPendingSends) {
         if (!pending.active || pending.due > now) {
+            if (pending.active) {
+                active_count++;
+            }
             continue;
         }
 
         const std::uint32_t frame = ntohl(pending.packet.frame);
-        const std::uint32_t player_index = ntohl(pending.packet.player_index);
-        const std::uint32_t pad_size = std::min<std::uint32_t>(ntohl(pending.packet.pad_size), kNetplayMaxPadBytes);
         const int sent = sendto(sNetplaySocket,
                                 reinterpret_cast<const char*>(&pending.packet),
                                 static_cast<int>(pending.packet_size),
@@ -399,13 +464,26 @@ void FlushPendingSendsLocked()
                                 reinterpret_cast<sockaddr*>(&sNetplayPeer),
                                 sizeof(sNetplayPeer));
         pending.active = false;
-        NetplayDebugLog("DS f=%u p=%u h=%08x b=%08x ok=%u n=%d\n",
-                        frame,
-                        player_index,
-                        PadHash(pending.packet.pad, pad_size),
-                        PadHead(pending.packet.pad, pad_size),
-                        sent > 0 ? 1 : 0,
-                        sent);
+        if (flushed_count == 0) {
+            first_frame = frame;
+        }
+        last_frame = frame;
+        flushed_count++;
+        if (sent > 0) {
+            sent_count++;
+        } else {
+            failed_count++;
+        }
+    }
+
+    if (failed_count != 0 || flushed_count >= kNetplayRedundantInputFrames) {
+        NetplayDebugLog("DF n=%u ok=%u fail=%u first=%u last=%u pend=%u\n",
+                        flushed_count,
+                        sent_count,
+                        failed_count,
+                        first_frame,
+                        last_frame,
+                        active_count);
     }
 }
 
@@ -521,6 +599,19 @@ void StoreRemoteHash(const NetplayHashPacket& packet)
                     static_cast<unsigned long long>(slot.local_battle),
                     static_cast<unsigned long long>(slot.local_p0),
                     static_cast<unsigned long long>(slot.local_p1));
+    if (mismatch && !sNetplayLoggedFirstHashMismatch) {
+        sNetplayLoggedFirstHashMismatch = true;
+        NetplayDebugLog("D first=1 src=remote f=%u ls=%016llx rs=%016llx lb=%016llx rb=%016llx lp0=%016llx rp0=%016llx lp1=%016llx rp1=%016llx\n",
+                        frame,
+                        static_cast<unsigned long long>(slot.local_state),
+                        static_cast<unsigned long long>(state_hash),
+                        static_cast<unsigned long long>(slot.local_battle),
+                        static_cast<unsigned long long>(battle_hash),
+                        static_cast<unsigned long long>(slot.local_p0),
+                        static_cast<unsigned long long>(p0_hash),
+                        static_cast<unsigned long long>(slot.local_p1),
+                        static_cast<unsigned long long>(p1_hash));
+    }
 }
 
 void PollInputPackets(SocketHandle socket_handle)
@@ -701,7 +792,7 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
         start.p1_character = ClampCharacter(character);
         start.p2_character = remote_character;
         start.stocks = ClampStocks(stocks);
-        start.frame_delay = std::max(ClampDelay(frame_delay), remote_delay);
+        start.frame_delay = ClampDelay(frame_delay);
         start.local_player_index = 0;
 
         char reply[128]{};
@@ -789,8 +880,13 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
         }
 
         SetStatus("Match synced; starting");
-        port_log("SSB64 netplay: host synced p1=%u p2=%u stocks=%u delay=%u countdown_ms=%u go_ack=1\n",
-                 start.p1_character, start.p2_character, start.stocks, start.frame_delay, kNetplayStartDelayMs);
+        port_log("SSB64 netplay: host synced p1=%u p2=%u stocks=%u local_delay=%u remote_delay=%u countdown_ms=%u go_ack=1\n",
+                 start.p1_character,
+                 start.p2_character,
+                 start.stocks,
+                 start.frame_delay,
+                 remote_delay,
+                 kNetplayStartDelayMs);
         std::this_thread::sleep_for(std::chrono::milliseconds(kNetplayStartDelayMs));
         SetPendingStart(start);
 
@@ -811,7 +907,7 @@ void JoinThread(std::string ip,
                 std::uint32_t port,
                 std::uint32_t character,
                 std::uint32_t frame_delay,
-                std::uint32_t outbound_jitter_ms)
+                NetplayNetworkSimConfig net_sim)
 {
     if (!InitSockets()) {
         SetStatus("Join failed: socket init failed");
@@ -837,7 +933,12 @@ void JoinThread(std::string ip,
 
     SetBoundPort(port);
     SetStatus("Waiting for connection");
-    port_log("SSB64 netplay: joining %s:%u jitter_ms=%u\n", ip.c_str(), port, outbound_jitter_ms);
+    port_log("SSB64 netplay: joining %s:%u net_sim base=%u jitter=%u loss=%u\n",
+             ip.c_str(),
+             port,
+             net_sim.base_delay_ms,
+             net_sim.jitter_ms,
+             net_sim.loss_percent);
 
     char join_message[128]{};
     std::snprintf(join_message, sizeof(join_message), "BSNP1 JOIN %08x %u %u",
@@ -871,6 +972,7 @@ void JoinThread(std::string ip,
         if (!ParseStart(buffer, &start)) {
             continue;
         }
+        start.frame_delay = ClampDelay(frame_delay);
 
         PublishSocket(socket_handle, host_address);
         SetStatus("Syncing match");
@@ -918,8 +1020,12 @@ void JoinThread(std::string ip,
         }
 
         SetStatus("Match synced; starting");
-        port_log("SSB64 netplay: join synced p1=%u p2=%u stocks=%u delay=%u countdown_ms=%u go_ack=1\n",
-                 start.p1_character, start.p2_character, start.stocks, start.frame_delay, start_delay_ms);
+        port_log("SSB64 netplay: join synced p1=%u p2=%u stocks=%u local_delay=%u countdown_ms=%u go_ack=1\n",
+                 start.p1_character,
+                 start.p2_character,
+                 start.stocks,
+                 start.frame_delay,
+                 start_delay_ms);
         std::this_thread::sleep_for(std::chrono::milliseconds(start_delay_ms));
         SetPendingStart(start);
 
@@ -947,11 +1053,14 @@ void StopThread()
 
 } // namespace
 
-bool NetplayStartHost(std::uint32_t character, std::uint32_t stocks, std::uint32_t frame_delay)
+bool NetplayStartHost(std::uint32_t character,
+                      std::uint32_t stocks,
+                      std::uint32_t frame_delay,
+                      NetplayNetworkSimConfig net_sim)
 {
     StopThread();
     ResetNetplayDebugLog("host");
-    SetOutboundJitter(0);
+    SetNetworkSim(net_sim);
     {
         std::lock_guard<std::mutex> lock(sNetplayMutex);
         sNetplayPendingStart = false;
@@ -968,7 +1077,7 @@ bool NetplayStartJoin(const char* ip,
                       std::uint32_t port,
                       std::uint32_t character,
                       std::uint32_t frame_delay,
-                      std::uint32_t outbound_jitter_ms)
+                      NetplayNetworkSimConfig net_sim)
 {
     if (ip == nullptr || ip[0] == '\0') {
         SetStatus("Join failed: missing IP");
@@ -976,7 +1085,7 @@ bool NetplayStartJoin(const char* ip,
     }
     StopThread();
     ResetNetplayDebugLog("client");
-    SetOutboundJitter(outbound_jitter_ms);
+    SetNetworkSim(net_sim);
     {
         std::lock_guard<std::mutex> lock(sNetplayMutex);
         sNetplayPendingStart = false;
@@ -985,14 +1094,14 @@ bool NetplayStartJoin(const char* ip,
         sNetplayBoundPort = port;
     }
     ClearInputHistory();
-    sNetplayThread = std::thread(JoinThread, std::string(ip), port, character, frame_delay, outbound_jitter_ms);
+    sNetplayThread = std::thread(JoinThread, std::string(ip), port, character, frame_delay, net_sim);
     return true;
 }
 
 void NetplayStopSession()
 {
     StopThread();
-    SetOutboundJitter(0);
+    SetNetworkSim({});
     {
         std::lock_guard<std::mutex> lock(sNetplayMutex);
         sNetplayMatchActive = false;
@@ -1044,6 +1153,7 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
 
     std::uint32_t sent_count = 0;
     std::uint32_t queued_count = 0;
+    std::uint32_t dropped_count = 0;
     std::uint32_t failed_count = 0;
     for (std::uint32_t history_index = 0; history_index < kNetplayRedundantInputFrames; history_index++) {
         if (frame < history_index) {
@@ -1062,8 +1172,13 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
 
         const NetplayInputPacket packet = MakeInputPacket(send_frame, player_index, local_slot.pad, local_slot.pad_size);
         const std::size_t packet_size = offsetof(NetplayInputPacket, pad) + local_slot.pad_size;
-        if (sNetplayOutboundJitterMs > 0) {
-            const bool queued = QueuePendingSendLocked(packet, packet_size, sNetplayOutboundJitterMs);
+        if (ShouldDropInputPacketLocked()) {
+            dropped_count++;
+            continue;
+        }
+        const std::uint32_t delay_ms = InputPacketDelayMsLocked();
+        if (delay_ms > 0) {
+            const bool queued = QueuePendingSendLocked(packet, packet_size, delay_ms);
             if (queued) {
                 queued_count++;
                 continue;
@@ -1079,15 +1194,18 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
         }
     }
 
-    NetplayDebugLog("S f=%u p=%u h=%08x b=%08x sent=%u q=%u fail=%u red=%u\n",
-                    frame,
-                    player_index,
-                    PadHash(pad, clamped_pad_size),
-                    PadHead(pad, clamped_pad_size),
-                    sent_count,
-                    queued_count,
-                    failed_count,
-                    kNetplayRedundantInputFrames);
+    if ((frame % 30) == 0 || dropped_count != 0 || failed_count != 0 || (sent_count == 0 && queued_count == 0)) {
+        NetplayDebugLog("S f=%u p=%u h=%08x b=%08x sent=%u q=%u drop=%u fail=%u red=%u\n",
+                        frame,
+                        player_index,
+                        PadHash(pad, clamped_pad_size),
+                        PadHead(pad, clamped_pad_size),
+                        sent_count,
+                        queued_count,
+                        dropped_count,
+                        failed_count,
+                        kNetplayRedundantInputFrames);
+    }
 }
 
 void NetplaySubmitStateHash(std::uint32_t frame,
@@ -1125,6 +1243,19 @@ void NetplaySubmitStateHash(std::uint32_t frame,
                             static_cast<unsigned long long>(slot.remote_p0),
                             static_cast<unsigned long long>(p1_hash),
                             static_cast<unsigned long long>(slot.remote_p1));
+            if (mismatch && !sNetplayLoggedFirstHashMismatch) {
+                sNetplayLoggedFirstHashMismatch = true;
+                NetplayDebugLog("D first=1 src=local f=%u ls=%016llx rs=%016llx lb=%016llx rb=%016llx lp0=%016llx rp0=%016llx lp1=%016llx rp1=%016llx\n",
+                                frame,
+                                static_cast<unsigned long long>(state_hash),
+                                static_cast<unsigned long long>(slot.remote_state),
+                                static_cast<unsigned long long>(battle_hash),
+                                static_cast<unsigned long long>(slot.remote_battle),
+                                static_cast<unsigned long long>(p0_hash),
+                                static_cast<unsigned long long>(slot.remote_p0),
+                                static_cast<unsigned long long>(p1_hash),
+                                static_cast<unsigned long long>(slot.remote_p1));
+            }
         }
     }
 

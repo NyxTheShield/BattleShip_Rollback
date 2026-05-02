@@ -468,26 +468,26 @@ void ftMainParseMotionEvent(GObj *fighter_gobj, FTStruct *fp, FTMotionScript *ms
             ftMotionEventAdvance(ms, FTMotionEventMakeEffect4);
 
 #ifdef PORT
-            port_log("SSB64 rollback: ft motion effect before make gobj=%p id=%u status=0x%x motion=%d opcode=%u effect_id=%d joint_id=%d flag=0x%x script_next=%p off=(%f,%f,%f) scatter=(%f,%f,%f) lr=%d scale=%d\n",
-                fighter_gobj,
-                fighter_gobj->id,
-                fp->status_id,
-                fp->motion_id,
-                ev_kind,
-                effect_id,
-                joint_id,
-                flag,
-                ms->p_script,
-                effect_offset.x,
-                effect_offset.y,
-                effect_offset.z,
-                effect_scatter.x,
-                effect_scatter.y,
-                effect_scatter.z,
-                fp->lr,
-                (ev_kind == nFTMotionEventEffectItemHold) ? TRUE : FALSE);
-            if (rollback_crash_log_anim_info_enabled())
+            if (rollback_crash_log_effect_info_enabled())
             {
+                port_log("SSB64 rollback: ft motion effect before make gobj=%p id=%u status=0x%x motion=%d opcode=%u effect_id=%d joint_id=%d flag=0x%x script_next=%p off=(%f,%f,%f) scatter=(%f,%f,%f) lr=%d scale=%d\n",
+                    fighter_gobj,
+                    fighter_gobj->id,
+                    fp->status_id,
+                    fp->motion_id,
+                    ev_kind,
+                    effect_id,
+                    joint_id,
+                    flag,
+                    ms->p_script,
+                    effect_offset.x,
+                    effect_offset.y,
+                    effect_offset.z,
+                    effect_scatter.x,
+                    effect_scatter.y,
+                    effect_scatter.z,
+                    fp->lr,
+                    (ev_kind == nFTMotionEventEffectItemHold) ? TRUE : FALSE);
                 rollback_crash_log_external("SSB64 rollback: ft motion effect before make gobj=%p id=%u status=0x%x motion=%d opcode=%u effect_id=%d joint_id=%d flag=0x%x script_next=%p off=(%f,%f,%f) scatter=(%f,%f,%f) lr=%d scale=%d\n",
                     fighter_gobj,
                     fighter_gobj->id,
@@ -512,16 +512,16 @@ void ftMainParseMotionEvent(GObj *fighter_gobj, FTStruct *fp, FTMotionScript *ms
             ftParamMakeEffect(fighter_gobj, effect_id, joint_id, &effect_offset, &effect_scatter, fp->lr, (ev_kind == nFTMotionEventEffectItemHold) ? TRUE : FALSE, flag);
 #ifdef PORT
             port_watchdog_note_gc_context(18, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, ms->p_script, NULL, ev_kind, 0);
-            port_log("SSB64 rollback: ft motion effect after make gobj=%p id=%u status=0x%x motion=%d effect_id=%d joint_id=%d script_next=%p\n",
-                fighter_gobj,
-                fighter_gobj->id,
-                fp->status_id,
-                fp->motion_id,
-                effect_id,
-                joint_id,
-                ms->p_script);
-            if (rollback_crash_log_anim_info_enabled())
+            if (rollback_crash_log_effect_info_enabled())
             {
+                port_log("SSB64 rollback: ft motion effect after make gobj=%p id=%u status=0x%x motion=%d effect_id=%d joint_id=%d script_next=%p\n",
+                    fighter_gobj,
+                    fighter_gobj->id,
+                    fp->status_id,
+                    fp->motion_id,
+                    effect_id,
+                    joint_id,
+                    ms->p_script);
                 rollback_crash_log_external("SSB64 rollback: ft motion effect after make gobj=%p id=%u status=0x%x motion=%d effect_id=%d joint_id=%d script_next=%p\n",
                     fighter_gobj,
                     fighter_gobj->id,

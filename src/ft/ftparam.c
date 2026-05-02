@@ -1947,21 +1947,21 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
     effect = NULL;
 
 #ifdef PORT
-    port_log("SSB64 rollback: ftParamMakeEffect enter fighter=%p id=%u status=0x%x motion=%d fkind=%d effect_id=%d joint_id=%d lr=%d scale_pos=%d arg7=0x%x effect_pos=%p scatter=%p\n",
-        fighter_gobj,
-        fighter_gobj->id,
-        fp->status_id,
-        fp->motion_id,
-        fp->fkind,
-        effect_id,
-        joint_id,
-        lr,
-        is_scale_pos,
-        arg7,
-        effect_pos,
-        effect_scatter);
     if (rollback_crash_log_effect_info_enabled())
     {
+        port_log("SSB64 rollback: ftParamMakeEffect enter fighter=%p id=%u status=0x%x motion=%d fkind=%d effect_id=%d joint_id=%d lr=%d scale_pos=%d arg7=0x%x effect_pos=%p scatter=%p\n",
+            fighter_gobj,
+            fighter_gobj->id,
+            fp->status_id,
+            fp->motion_id,
+            fp->fkind,
+            effect_id,
+            joint_id,
+            lr,
+            is_scale_pos,
+            arg7,
+            effect_pos,
+            effect_scatter);
         rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect enter fighter=%p id=%u status=0x%x motion=%d fkind=%d effect_id=%d joint_id=%d lr=%d scale_pos=%d arg7=0x%x effect_pos=%p scatter=%p\n",
             fighter_gobj,
             fighter_gobj->id,
@@ -2062,16 +2062,16 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         gmCollisionGetFighterPartsWorldPosition(fp->joints[joint_id], &pos);
     }
 #ifdef PORT
-    port_log("SSB64 rollback: ftParamMakeEffect dispatch effect_id=%d joint_id=%d pos=(%f,%f,%f) fp=%p joint=%p\n",
-        effect_id,
-        joint_id,
-        pos.x,
-        pos.y,
-        pos.z,
-        fp,
-        ((joint_id >= 0) ? fp->joints[joint_id] : NULL));
     if (rollback_crash_log_effect_info_enabled())
     {
+        port_log("SSB64 rollback: ftParamMakeEffect dispatch effect_id=%d joint_id=%d pos=(%f,%f,%f) fp=%p joint=%p\n",
+            effect_id,
+            joint_id,
+            pos.x,
+            pos.y,
+            pos.z,
+            fp,
+            ((joint_id >= 0) ? fp->joints[joint_id] : NULL));
         rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect dispatch effect_id=%d joint_id=%d pos=(%f,%f,%f) fp=%p joint=%p\n",
             effect_id,
             joint_id,
@@ -2302,13 +2302,13 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         break;
     }
 #ifdef PORT
-    port_log("SSB64 rollback: ftParamMakeEffect exit fighter=%p id=%u effect_id=%d result=%p\n",
-        fighter_gobj,
-        fighter_gobj->id,
-        effect_id,
-        effect);
     if (rollback_crash_log_effect_info_enabled())
     {
+        port_log("SSB64 rollback: ftParamMakeEffect exit fighter=%p id=%u effect_id=%d result=%p\n",
+            fighter_gobj,
+            fighter_gobj->id,
+            effect_id,
+            effect);
         rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect exit fighter=%p id=%u effect_id=%d result=%p\n",
             fighter_gobj,
             fighter_gobj->id,
