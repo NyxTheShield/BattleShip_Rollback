@@ -14,8 +14,11 @@
 #include <intrin.h>
 #pragma intrinsic(_ReturnAddress)
 #define SYUTILS_RETURN_ADDRESS() _ReturnAddress()
+extern unsigned char __ImageBase;
+#define SYUTILS_MODULE_RVA(addr) ((unsigned long long)((uintptr_t)(addr) - (uintptr_t)&__ImageBase))
 #else
 #define SYUTILS_RETURN_ADDRESS() NULL
+#define SYUTILS_MODULE_RVA(addr) 0ULL
 #endif
 extern int rollback_crash_log_rng_info_enabled(void);
 extern void rollback_crash_log_external(const char *fmt, ...);
@@ -198,7 +201,7 @@ static u32 syUtilsRandStep(const char *kind, s32 range, void *caller)
 #ifdef PORT
     if (rollback_crash_log_rng_info_enabled() != 0)
     {
-        rollback_crash_log_external("R f=%u h=%u r=%d k=%s bf=%d af=%d out=%u range=%d ra=%p\n",
+        rollback_crash_log_external("R f=%u h=%u r=%d k=%s bf=%d af=%d out=%u range=%d rva=0x%llx ra=%p\n",
             rollback_netplay_get_battle_frame(),
             rollback_netplay_get_host_frame(),
             rollback_netplay_is_resim_active(),
@@ -207,6 +210,7 @@ static u32 syUtilsRandStep(const char *kind, s32 range, void *caller)
             *sSYUtilsRandomSeedPtr,
             (u32)((step >> 16) & 0xFFFF),
             range,
+            SYUTILS_MODULE_RVA(caller),
             caller);
     }
 #else
