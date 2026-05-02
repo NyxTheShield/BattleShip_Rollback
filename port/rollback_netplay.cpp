@@ -110,6 +110,7 @@ struct RollbackNetplayState {
     std::uint32_t netplay_hash_audit_until;
     std::uint32_t netplay_debug_input_log_start;
     std::uint32_t netplay_debug_input_log_end;
+    bool record_netplay_replays;
     bool netplay_local_input_valid[kRollbackInputHistorySize];
     std::uint32_t netplay_local_input_frame[kRollbackInputHistorySize];
     std::uint8_t netplay_local_input_pad[kRollbackInputHistorySize][kRollbackMaxPadBytes];
@@ -195,6 +196,7 @@ struct RollbackNetplayConfig {
     bool log_camera_info = false;
     bool log_audio_info = false;
     bool log_rng_info = false;
+    bool record_netplay_replays = false;
 };
 
 std::string rollback_trim(const std::string& value)
@@ -332,7 +334,7 @@ std::filesystem::path rollback_get_replays_directory()
     return rollback_get_exe_directory() / "replays";
 }
 
-std::string rollback_make_recording_path()
+std::string rollback_make_recording_path(const char* prefix)
 {
     std::error_code error;
     std::filesystem::create_directories(rollback_get_replays_directory(), error);
@@ -346,8 +348,11 @@ std::string rollback_make_recording_path()
     localtime_r(&now_time, &local_time);
 #endif
 
-    char filename[64];
-    std::strftime(filename, sizeof(filename), "rollback_%Y%m%d_%H%M%S.bsr", &local_time);
+    char timestamp[32];
+    std::strftime(timestamp, sizeof(timestamp), "%Y%m%d_%H%M%S", &local_time);
+
+    char filename[96];
+    std::snprintf(filename, sizeof(filename), "%s_%s.bsr", prefix != nullptr ? prefix : "rollback", timestamp);
     return (rollback_get_replays_directory() / filename).string();
 }
 
@@ -451,6 +456,8 @@ void rollback_read_config_file(RollbackNetplayConfig& config)
             config.log_audio_info = rollback_parse_bool(value, config.log_audio_info);
         } else if (key == "log_rng_info" || key == "log_rng") {
             config.log_rng_info = rollback_parse_bool(value, config.log_rng_info);
+        } else if (key == "record_netplay_replays" || key == "netplay_record_replays") {
+            config.record_netplay_replays = rollback_parse_bool(value, config.record_netplay_replays);
         }
     }
 
@@ -462,6 +469,7 @@ void rollback_apply_env_overrides(RollbackNetplayConfig& config)
     const char* enabled = std::getenv("SSB64_ROLLBACK_ENABLE");
     const char* test_delay = std::getenv("SSB64_ROLLBACK_TEST_DELAY");
     const char* test_port = std::getenv("SSB64_ROLLBACK_TEST_PORT");
+    const char* record_netplay_replays = std::getenv("SSB64_ROLLBACK_RECORD_NETPLAY");
 
     if (enabled != nullptr && enabled[0] != '\0') {
         config.enabled = rollback_parse_bool(enabled, config.enabled);
@@ -471,6 +479,9 @@ void rollback_apply_env_overrides(RollbackNetplayConfig& config)
     }
     if (test_port != nullptr && test_port[0] != '\0') {
         config.test_port = rollback_parse_int(test_port, config.test_port);
+    }
+    if (record_netplay_replays != nullptr && record_netplay_replays[0] != '\0') {
+        config.record_netplay_replays = rollback_parse_bool(record_netplay_replays, config.record_netplay_replays);
     }
 }
 
@@ -489,7 +500,7 @@ RollbackNetplayConfig rollback_load_config()
     config.resim_test_frame = std::max(1, config.resim_test_frame);
     config.resim_test_window = std::max(1, std::min(config.resim_test_window, static_cast<int>(kRollbackInputHistorySize - 1)));
 
-    rollback_log("SSB64 rollback: config enabled=%d test_delay=%d test_port=%d p1_character=%d p2_character=%d stocks=%d resim_test=%d resim_test_frame=%d resim_test_window=%d disable_vfx=%d disable_effect_gobjs=%d disable_particles=%d disable_effect_render=%d log_weapon=%d log_anim=%d log_effect=%d log_item=%d log_particle=%d log_allocator=%d log_sanitize=%d log_camera=%d log_audio=%d log_rng=%d\n",
+    rollback_log("SSB64 rollback: config enabled=%d test_delay=%d test_port=%d p1_character=%d p2_character=%d stocks=%d resim_test=%d resim_test_frame=%d resim_test_window=%d disable_vfx=%d disable_effect_gobjs=%d disable_particles=%d disable_effect_render=%d log_weapon=%d log_anim=%d log_effect=%d log_item=%d log_particle=%d log_allocator=%d log_sanitize=%d log_camera=%d log_audio=%d log_rng=%d record_netplay_replays=%d\n",
              config.enabled ? 1 : 0,
              config.test_delay_frames,
              config.test_port,
@@ -512,7 +523,8 @@ RollbackNetplayConfig rollback_load_config()
              config.log_sanitize_info ? 1 : 0,
              config.log_camera_info ? 1 : 0,
              config.log_audio_info ? 1 : 0,
-             config.log_rng_info ? 1 : 0);
+             config.log_rng_info ? 1 : 0,
+             config.record_netplay_replays ? 1 : 0);
 
     return config;
 }
@@ -752,6 +764,26 @@ bool rollback_write_replay_frame(const RollbackInputFrame& input, const Rollback
     sRollbackNetplay.record_file.write(reinterpret_cast<const char*>(&replay_frame), sizeof(replay_frame));
     sRollbackNetplay.record_file.flush();
     return sRollbackNetplay.record_file.good();
+}
+
+bool rollback_begin_recording_file(const char* prefix)
+{
+    rollback_close_recording();
+
+    sRollbackNetplay.active_replay_path = rollback_make_recording_path(prefix);
+    sRollbackNetplay.record_file.open(sRollbackNetplay.active_replay_path, std::ios::binary | std::ios::trunc);
+
+    if (!sRollbackNetplay.record_file.is_open()) {
+        rollback_log("SSB64 rollback replay: failed to create %s\n", sRollbackNetplay.active_replay_path.c_str());
+        sRollbackNetplay.active_replay_path.clear();
+        return false;
+    }
+
+    sRollbackNetplay.recording_active = true;
+    sRollbackNetplay.playback_active = false;
+    sRollbackNetplay.record_header_written = false;
+    sRollbackNetplay.last_recorded_frame = UINT32_MAX;
+    return true;
 }
 
 bool rollback_load_replay_file(const char* replay_path)
@@ -1251,6 +1283,7 @@ void rollback_netplay_init()
     sRollbackNetplay.netplay_match_active = false;
     sRollbackNetplay.netplay_local_player_index = 0;
     sRollbackNetplay.netplay_frame_delay = 0;
+    sRollbackNetplay.record_netplay_replays = false;
     rollback_clear_netplay_local_delay_queue();
     sRollbackNetplay.netplay_has_last_remote_pad = false;
     std::memset(sRollbackNetplay.netplay_last_remote_pad, 0, sizeof(sRollbackNetplay.netplay_last_remote_pad));
@@ -1293,6 +1326,7 @@ void rollback_netplay_init()
     sRollbackNetplay.log_camera_info = config.log_camera_info;
     sRollbackNetplay.log_audio_info = config.log_audio_info;
     sRollbackNetplay.log_rng_info = config.log_rng_info;
+    sRollbackNetplay.record_netplay_replays = config.record_netplay_replays;
     sRollbackNetplay.crash_log_window_enabled = sRollbackNetplay.resim_test_enabled;
     const std::uint32_t crash_log_anchor =
         (sRollbackNetplay.resim_test_frame > sRollbackNetplay.resim_test_window)
@@ -1367,6 +1401,17 @@ bool rollback_netplay_is_enabled()
 bool rollback_netplay_is_battle_active()
 {
     return sRollbackNetplay.enabled && port_diag_is_vs_battle_playable() != 0;
+}
+
+void rollback_netplay_set_record_netplay_replays(bool enabled)
+{
+    sRollbackNetplay.record_netplay_replays = enabled;
+    rollback_log("SSB64 rollback replay: netplay recording %s\n", enabled ? "enabled" : "disabled");
+}
+
+bool rollback_netplay_get_record_netplay_replays()
+{
+    return sRollbackNetplay.record_netplay_replays;
 }
 
 void rollback_netplay_poll_synced_match_start()
@@ -1661,20 +1706,11 @@ bool rollback_netplay_start_recording_session()
 {
     rollback_reset_session_modes();
 
-    sRollbackNetplay.active_replay_path = rollback_make_recording_path();
-    sRollbackNetplay.record_file.open(sRollbackNetplay.active_replay_path, std::ios::binary | std::ios::trunc);
-
-    if (!sRollbackNetplay.record_file.is_open()) {
-        rollback_log("SSB64 rollback replay: failed to create %s\n", sRollbackNetplay.active_replay_path.c_str());
-        sRollbackNetplay.active_replay_path.clear();
+    if (!rollback_begin_recording_file("rollback")) {
         return false;
     }
 
     sRollbackNetplay.enabled = true;
-    sRollbackNetplay.recording_active = true;
-    sRollbackNetplay.playback_active = false;
-    sRollbackNetplay.record_header_written = false;
-    sRollbackNetplay.last_recorded_frame = UINT32_MAX;
 
     rollback_log("SSB64 rollback replay: recording session starting, output=%s\n",
                  sRollbackNetplay.active_replay_path.c_str());
@@ -1761,6 +1797,17 @@ bool rollback_netplay_start_synced_match(std::uint32_t p1_character,
     rollback_clear_netplay_local_delay_queue();
     sRollbackNetplay.netplay_has_last_remote_pad = false;
     std::memset(sRollbackNetplay.netplay_last_remote_pad, 0, sizeof(sRollbackNetplay.netplay_last_remote_pad));
+
+    if (sRollbackNetplay.record_netplay_replays) {
+        const char* replay_prefix = (local_player_index == 0) ? "netplay_host" : "netplay_client";
+        if (rollback_begin_recording_file(replay_prefix)) {
+            rollback_log("SSB64 netplay replay: recording %s side to %s\n",
+                         replay_prefix,
+                         sRollbackNetplay.active_replay_path.c_str());
+        } else {
+            rollback_log("SSB64 netplay replay: failed to start %s-side recording\n", replay_prefix);
+        }
+    }
 
     const int started = port_diag_start_rollback_vs_battle(static_cast<int>(p1_character),
                                                            static_cast<int>(p2_character),

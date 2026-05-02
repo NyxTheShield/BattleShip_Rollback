@@ -158,6 +158,11 @@ void MenuBar::DrawNetplayMenu() {
         ToggleWindow("Netplay Join");
     }
 
+    bool recordNetplayReplays = rollback_netplay_get_record_netplay_replays();
+    if (ImGui::MenuItem("Record netplay replays", nullptr, recordNetplayReplays)) {
+        rollback_netplay_set_record_netplay_replays(!recordNetplayReplays);
+    }
+
     ImGui::EndMenu();
 }
 

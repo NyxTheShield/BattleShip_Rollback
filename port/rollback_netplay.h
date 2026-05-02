@@ -25,6 +25,8 @@ void rollback_netplay_shutdown();
 void rollback_netplay_set_enabled(bool enabled);
 bool rollback_netplay_is_enabled();
 bool rollback_netplay_is_battle_active();
+void rollback_netplay_set_record_netplay_replays(bool enabled);
+bool rollback_netplay_get_record_netplay_replays();
 
 void rollback_netplay_begin_frame(std::uint32_t host_frame);
 void rollback_netplay_poll_synced_match_start();
