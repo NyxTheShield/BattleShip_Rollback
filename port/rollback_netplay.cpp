@@ -547,7 +547,8 @@ std::uint32_t rollback_pad_head_bytes(const void* pad, std::size_t pad_size)
 bool rollback_netplay_should_log_resim_input(std::uint32_t frame)
 {
     return sRollbackNetplay.netplay_match_active &&
-           (sRollbackNetplay.rollback_simulation_active ||
+           (frame <= 30 ||
+            sRollbackNetplay.rollback_simulation_active ||
             (sRollbackNetplay.netplay_debug_input_log_start <= sRollbackNetplay.netplay_debug_input_log_end &&
              frame >= sRollbackNetplay.netplay_debug_input_log_start &&
              frame <= sRollbackNetplay.netplay_debug_input_log_end));
@@ -900,7 +901,9 @@ void rollback_log_trace_diff(const RollbackStateTrace& expected, const RollbackS
     }
 }
 
-bool rollback_begin_simulation(std::uint32_t target_frame, std::uint32_t rollback_window)
+bool rollback_begin_simulation(std::uint32_t target_frame,
+                               std::uint32_t rollback_window,
+                               bool resume_after_start_snapshot = false)
 {
     rollback_window = std::max<std::uint32_t>(1, std::min<std::uint32_t>(rollback_window, kRollbackInputHistorySize - 1));
 
@@ -1006,17 +1009,19 @@ bool rollback_begin_simulation(std::uint32_t target_frame, std::uint32_t rollbac
     sRollbackNetplay.rollback_simulation_active = true;
     sRollbackNetplay.rollback_simulation_start = start_frame;
     sRollbackNetplay.rollback_simulation_target = target_frame;
-    sRollbackNetplay.battle_frame = start_frame;
+    const std::uint32_t resume_frame = resume_after_start_snapshot ? (start_frame + 1) : start_frame;
+    sRollbackNetplay.battle_frame = resume_frame;
 
-    rollback_log("SSB64 rollback resim: rewound from frame %u to snapshot %u; replaying %u frames\n",
+    rollback_log("SSB64 rollback resim: rewound from frame %u to snapshot %u; replaying from frame %u (%u frames)\n",
                  target_frame,
                  start_frame,
-                 target_frame - start_frame);
-    ssb64::NetplayDebugLog("RB s=%u t=%u w=%u\n", start_frame, target_frame, rollback_window);
+                 resume_frame,
+                 (target_frame >= resume_frame) ? (target_frame - resume_frame + 1) : 0);
+    ssb64::NetplayDebugLog("RB s=%u t=%u w=%u rf=%u\n", start_frame, target_frame, rollback_window, resume_frame);
     rollback_crash_log_external("JMP t=%u s=%u n=%u w=%u..%u\n",
                                 target_frame,
                                 start_frame,
-                                target_frame - start_frame,
+                                (target_frame >= resume_frame) ? (target_frame - resume_frame + 1) : 0,
                                 sRollbackNetplay.crash_log_start,
                                 sRollbackNetplay.crash_log_end);
     return true;
@@ -1363,8 +1368,26 @@ bool rollback_netplay_is_battle_active()
     return sRollbackNetplay.enabled && port_diag_is_vs_battle_playable() != 0;
 }
 
+void rollback_netplay_poll_synced_match_start()
+{
+    ssb64::NetplayStartInfo start{};
+    if (!ssb64::NetplayConsumeStart(&start)) {
+        return;
+    }
+
+    if (!rollback_netplay_start_synced_match(start.p1_character,
+                                             start.p2_character,
+                                             start.stocks,
+                                             start.frame_delay,
+                                             start.local_player_index)) {
+        ssb64::NetplayStopSession();
+    }
+}
+
 void rollback_netplay_begin_frame(std::uint32_t host_frame)
 {
+    rollback_netplay_poll_synced_match_start();
+
     sRollbackNetplay.host_frame = host_frame;
     sRollbackNetplay.battle_active = rollback_netplay_is_battle_active();
     rollback_log_battle_transition();
@@ -1403,10 +1426,11 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
     const bool network_match = sRollbackNetplay.netplay_match_active && ssb64::NetplayIsMatchActive();
     const std::uint32_t local_player_index = sRollbackNetplay.netplay_local_player_index;
     const std::uint32_t remote_player_index = (local_player_index == 0) ? 1u : 0u;
+    const std::uint32_t physical_local_input_index = 0;
     std::uint8_t physical_local_pad[kRollbackMaxPadBytes]{};
     char input_sources[kRollbackMaxControllers] = {'N', 'N', 'N', 'N'};
-    if (network_match && controller_count > local_player_index) {
-        std::memcpy(physical_local_pad, pad_bytes + (local_player_index * pad_stride), copy_size);
+    if (network_match && controller_count > physical_local_input_index) {
+        std::memcpy(physical_local_pad, pad_bytes + (physical_local_input_index * pad_stride), copy_size);
     }
     if (network_match && kNetplayVerboseInputLog && controller_count > 0) {
         std::uint32_t slot_hashes[kRollbackMaxControllers]{};
@@ -1778,7 +1802,7 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                                         mispredict_frame,
                                         target_frame,
                                         rollback_window);
-                rollback_begin_simulation(target_frame, rollback_window);
+                rollback_begin_simulation(target_frame, rollback_window, true);
                 return;
             }
             ssb64::NetplayDebugLog("MD f=%u t=%u why=current_or_future\n",
@@ -1789,10 +1813,17 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
 
     RollbackFrameSlot& frame_slot = rollback_slot_for_frame(sRollbackNetplay.battle_frame);
 
-    if (!sRollbackNetplay.rollback_simulation_active) {
+    const bool save_history_snapshot =
+        !sRollbackNetplay.rollback_simulation_active ||
+        (sRollbackNetplay.netplay_match_active && ssb64::NetplayIsMatchActive());
+    if (save_history_snapshot) {
         if (frame_slot.snapshot != nullptr && rollback_save_state(sRollbackNetplay.battle_frame, frame_slot.snapshot)) {
             frame_slot.has_snapshot = true;
             sRollbackNetplay.saved_snapshots++;
+            if (sRollbackNetplay.rollback_simulation_active &&
+                rollback_netplay_should_log_resim_input(sRollbackNetplay.battle_frame)) {
+                ssb64::NetplayDebugLog("RS f=%u\n", sRollbackNetplay.battle_frame);
+            }
         } else {
             frame_slot.has_snapshot = false;
             sRollbackNetplay.failed_saves++;

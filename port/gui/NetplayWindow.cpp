@@ -85,22 +85,6 @@ int PortIndexFromPort(std::uint32_t port)
     return 0;
 }
 
-void PollNetplayStart()
-{
-    NetplayStartInfo start{};
-    if (!NetplayConsumeStart(&start)) {
-        return;
-    }
-
-    if (!rollback_netplay_start_synced_match(start.p1_character,
-                                             start.p2_character,
-                                             start.stocks,
-                                             start.frame_delay,
-                                             start.local_player_index)) {
-        NetplayStopSession();
-    }
-}
-
 bool DrawCharacterCombo(const char* label, int* character_index)
 {
     *character_index = std::clamp(*character_index, 0, static_cast<int>(std::size(kCharacterNames)) - 1);
@@ -160,7 +144,6 @@ NetplayHostWindow::NetplayHostWindow()
 
 void NetplayHostWindow::Draw()
 {
-    PollNetplayStart();
     if (!IsVisible()) {
         return;
     }
@@ -212,7 +195,6 @@ NetplayJoinWindow::NetplayJoinWindow()
 
 void NetplayJoinWindow::Draw()
 {
-    PollNetplayStart();
     if (!IsVisible()) {
         return;
     }
