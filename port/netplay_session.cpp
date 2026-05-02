@@ -45,6 +45,7 @@ constexpr std::size_t kNetplayMaxPadBytes = 64;
 constexpr std::size_t kNetplayPendingSends = 8192;
 constexpr std::uint32_t kNetplayRedundantInputFrames = 8;
 constexpr std::size_t kNetplayHashHistory = 512;
+constexpr bool kNetplayVerboseInputLog = false;
 constexpr std::size_t kNetplayMaxPacketBytes =
     (sizeof(std::uint64_t) * 4 + sizeof(std::uint32_t) * 2 + 4 > 4 + sizeof(std::uint32_t) * 4 + kNetplayMaxPadBytes)
         ? (sizeof(std::uint64_t) * 4 + sizeof(std::uint32_t) * 2 + 4)
@@ -521,11 +522,13 @@ void StoreRemoteInput(const NetplayInputPacket& packet)
             sNetplayLatestRemoteFrame[player_index] = frame;
         }
         sNetplayHasLatestRemoteFrame[player_index] = true;
-        NetplayDebugLog("RD f=%u p=%u h=%08x b=%08x\n",
-                        frame,
-                        player_index,
-                        PadHash(packet.pad, pad_size),
-                        PadHead(packet.pad, pad_size));
+        if (kNetplayVerboseInputLog) {
+            NetplayDebugLog("RD f=%u p=%u h=%08x b=%08x\n",
+                            frame,
+                            player_index,
+                            PadHash(packet.pad, pad_size),
+                            PadHead(packet.pad, pad_size));
+        }
         return;
     }
 
@@ -544,14 +547,16 @@ void StoreRemoteInput(const NetplayInputPacket& packet)
         sNetplayLatestRemoteFrame[player_index] = frame;
     }
     sNetplayHasLatestRemoteFrame[player_index] = true;
-    NetplayDebugLog("R f=%u p=%u h=%08x b=%08x pred=%u mm=%u cf=%u\n",
-                    frame,
-                    player_index,
-                    PadHash(packet.pad, pad_size),
-                    PadHead(packet.pad, pad_size),
-                    had_prediction ? 1 : 0,
-                    mismatched_prediction ? 1 : 0,
-                    conflicting_actual ? 1 : 0);
+    if (kNetplayVerboseInputLog || mismatched_prediction || conflicting_actual || (frame % 60) == 0) {
+        NetplayDebugLog("R f=%u p=%u h=%08x b=%08x pred=%u mm=%u cf=%u\n",
+                        frame,
+                        player_index,
+                        PadHash(packet.pad, pad_size),
+                        PadHead(packet.pad, pad_size),
+                        had_prediction ? 1 : 0,
+                        mismatched_prediction ? 1 : 0,
+                        conflicting_actual ? 1 : 0);
+    }
 
     if (mismatched_prediction) {
         if (!sNetplayHasMispredict || frame < sNetplayMispredictFrame) {
@@ -587,18 +592,20 @@ void StoreRemoteHash(const NetplayHashPacket& packet)
          slot.local_battle != battle_hash ||
          slot.local_p0 != p0_hash ||
          slot.local_p1 != p1_hash);
-    NetplayDebugLog("RH f=%u s=%016llx b=%016llx p0=%016llx p1=%016llx cmp=%u mm=%u ls=%016llx lb=%016llx lp0=%016llx lp1=%016llx\n",
-                    frame,
-                    static_cast<unsigned long long>(state_hash),
-                    static_cast<unsigned long long>(battle_hash),
-                    static_cast<unsigned long long>(p0_hash),
-                    static_cast<unsigned long long>(p1_hash),
-                    has_local ? 1 : 0,
-                    mismatch ? 1 : 0,
-                    static_cast<unsigned long long>(slot.local_state),
-                    static_cast<unsigned long long>(slot.local_battle),
-                    static_cast<unsigned long long>(slot.local_p0),
-                    static_cast<unsigned long long>(slot.local_p1));
+    if (mismatch || (kNetplayVerboseInputLog && (has_local || (frame % 60) == 0))) {
+        NetplayDebugLog("RH f=%u s=%016llx b=%016llx p0=%016llx p1=%016llx cmp=%u mm=%u ls=%016llx lb=%016llx lp0=%016llx lp1=%016llx\n",
+                        frame,
+                        static_cast<unsigned long long>(state_hash),
+                        static_cast<unsigned long long>(battle_hash),
+                        static_cast<unsigned long long>(p0_hash),
+                        static_cast<unsigned long long>(p1_hash),
+                        has_local ? 1 : 0,
+                        mismatch ? 1 : 0,
+                        static_cast<unsigned long long>(slot.local_state),
+                        static_cast<unsigned long long>(slot.local_battle),
+                        static_cast<unsigned long long>(slot.local_p0),
+                        static_cast<unsigned long long>(slot.local_p1));
+    }
     if (mismatch && !sNetplayLoggedFirstHashMismatch) {
         sNetplayLoggedFirstHashMismatch = true;
         NetplayDebugLog("D first=1 src=remote f=%u ls=%016llx rs=%016llx lb=%016llx rb=%016llx lp0=%016llx rp0=%016llx lp1=%016llx rp1=%016llx\n",
@@ -845,7 +852,13 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
                       kNetplayMagic,
                       kNetplayStartDelayMs);
         bool got_go_ack = false;
+        auto first_go_send_time = std::chrono::steady_clock::time_point{};
+        auto go_ack_time = std::chrono::steady_clock::time_point{};
         for (int attempt = 0; attempt < 120 && !sNetplayStop.load(); attempt++) {
+            const auto send_time = std::chrono::steady_clock::now();
+            if (attempt == 0) {
+                first_go_send_time = send_time;
+            }
             sendto(socket_handle, go_message, static_cast<int>(std::strlen(go_message)), 0,
                    reinterpret_cast<sockaddr*>(&peer_address), peer_length);
 
@@ -861,6 +874,7 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
             if (go_ack_received > 0) {
                 go_ack_buffer[go_ack_received] = '\0';
                 if (ParseGoAck(go_ack_buffer)) {
+                    go_ack_time = std::chrono::steady_clock::now();
                     got_go_ack = true;
                     break;
                 }
@@ -880,14 +894,24 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
         }
 
         SetStatus("Match synced; starting");
+        std::uint32_t rtt_ms = 0;
+        std::uint32_t host_wait_ms = kNetplayStartDelayMs;
+        if (first_go_send_time.time_since_epoch().count() != 0 &&
+            go_ack_time.time_since_epoch().count() != 0 &&
+            go_ack_time >= first_go_send_time) {
+            rtt_ms = static_cast<std::uint32_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(go_ack_time - first_go_send_time).count());
+            host_wait_ms = (rtt_ms / 2 >= kNetplayStartDelayMs) ? 0 : (kNetplayStartDelayMs - (rtt_ms / 2));
+        }
         port_log("SSB64 netplay: host synced p1=%u p2=%u stocks=%u local_delay=%u remote_delay=%u countdown_ms=%u go_ack=1\n",
                  start.p1_character,
                  start.p2_character,
                  start.stocks,
                  start.frame_delay,
                  remote_delay,
-                 kNetplayStartDelayMs);
-        std::this_thread::sleep_for(std::chrono::milliseconds(kNetplayStartDelayMs));
+                 host_wait_ms);
+        NetplayDebugLog("GO rtt=%u wait=%u\n", rtt_ms, host_wait_ms);
+        std::this_thread::sleep_for(std::chrono::milliseconds(host_wait_ms));
         SetPendingStart(start);
 
         while (!sNetplayStop.load()) {
@@ -1026,6 +1050,7 @@ void JoinThread(std::string ip,
                  start.stocks,
                  start.frame_delay,
                  start_delay_ms);
+        NetplayDebugLog("GO rtt=0 wait=%u\n", start_delay_ms);
         std::this_thread::sleep_for(std::chrono::milliseconds(start_delay_ms));
         SetPendingStart(start);
 
@@ -1194,7 +1219,7 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
         }
     }
 
-    if ((frame % 30) == 0 || dropped_count != 0 || failed_count != 0 || (sent_count == 0 && queued_count == 0)) {
+    if ((frame % 60) == 0 || failed_count != 0 || (sent_count == 0 && queued_count == 0)) {
         NetplayDebugLog("S f=%u p=%u h=%08x b=%08x sent=%u q=%u drop=%u fail=%u red=%u\n",
                         frame,
                         player_index,
@@ -1232,17 +1257,19 @@ void NetplaySubmitStateHash(std::uint32_t frame,
                 slot.remote_battle != battle_hash ||
                 slot.remote_p0 != p0_hash ||
                 slot.remote_p1 != p1_hash;
-            NetplayDebugLog("HC f=%u mm=%u ls=%016llx rs=%016llx lb=%016llx rb=%016llx lp0=%016llx rp0=%016llx lp1=%016llx rp1=%016llx\n",
-                            frame,
-                            mismatch ? 1 : 0,
-                            static_cast<unsigned long long>(state_hash),
-                            static_cast<unsigned long long>(slot.remote_state),
-                            static_cast<unsigned long long>(battle_hash),
-                            static_cast<unsigned long long>(slot.remote_battle),
-                            static_cast<unsigned long long>(p0_hash),
-                            static_cast<unsigned long long>(slot.remote_p0),
-                            static_cast<unsigned long long>(p1_hash),
-                            static_cast<unsigned long long>(slot.remote_p1));
+            if (mismatch || kNetplayVerboseInputLog) {
+                NetplayDebugLog("HC f=%u mm=%u ls=%016llx rs=%016llx lb=%016llx rb=%016llx lp0=%016llx rp0=%016llx lp1=%016llx rp1=%016llx\n",
+                                frame,
+                                mismatch ? 1 : 0,
+                                static_cast<unsigned long long>(state_hash),
+                                static_cast<unsigned long long>(slot.remote_state),
+                                static_cast<unsigned long long>(battle_hash),
+                                static_cast<unsigned long long>(slot.remote_battle),
+                                static_cast<unsigned long long>(p0_hash),
+                                static_cast<unsigned long long>(slot.remote_p0),
+                                static_cast<unsigned long long>(p1_hash),
+                                static_cast<unsigned long long>(slot.remote_p1));
+            }
             if (mismatch && !sNetplayLoggedFirstHashMismatch) {
                 sNetplayLoggedFirstHashMismatch = true;
                 NetplayDebugLog("D first=1 src=local f=%u ls=%016llx rs=%016llx lb=%016llx rb=%016llx lp0=%016llx rp0=%016llx lp1=%016llx rp1=%016llx\n",
@@ -1278,6 +1305,9 @@ void NetplaySubmitStateHash(std::uint32_t frame,
                             0,
                             reinterpret_cast<sockaddr*>(&sNetplayPeer),
                             sizeof(sNetplayPeer));
+    if (!kNetplayVerboseInputLog && sent > 0) {
+        return;
+    }
     NetplayDebugLog("H f=%u s=%016llx b=%016llx p0=%016llx p1=%016llx ok=%u n=%d\n",
                     frame,
                     static_cast<unsigned long long>(state_hash),
@@ -1297,20 +1327,24 @@ bool NetplayGetRemotePad(std::uint32_t frame, std::uint32_t player_index, void* 
     std::lock_guard<std::mutex> lock(sNetplayMutex);
     NetplayInputSlot& slot = InputSlot(frame, player_index);
     if (!slot.has_actual || slot.frame != frame) {
-        NetplayDebugLog("G f=%u p=%u hit=0 sf=%u ha=%u\n",
-                        frame,
-                        player_index,
-                        slot.frame,
-                        slot.has_actual ? 1 : 0);
+        if (kNetplayVerboseInputLog) {
+            NetplayDebugLog("G f=%u p=%u hit=0 sf=%u ha=%u\n",
+                            frame,
+                            player_index,
+                            slot.frame,
+                            slot.has_actual ? 1 : 0);
+        }
         return false;
     }
     std::memset(out_pad, 0, pad_size);
     std::memcpy(out_pad, slot.actual, std::min(pad_size, static_cast<std::size_t>(slot.pad_size)));
-    NetplayDebugLog("G f=%u p=%u hit=1 h=%08x b=%08x\n",
-                    frame,
-                    player_index,
-                    PadHash(out_pad, pad_size),
-                    PadHead(out_pad, pad_size));
+    if (kNetplayVerboseInputLog) {
+        NetplayDebugLog("G f=%u p=%u hit=1 h=%08x b=%08x\n",
+                        frame,
+                        player_index,
+                        PadHash(out_pad, pad_size),
+                        PadHead(out_pad, pad_size));
+    }
     return true;
 }
 
@@ -1344,11 +1378,13 @@ void NetplayMarkPredictedPad(std::uint32_t frame, std::uint32_t player_index, co
     slot.has_prediction = true;
     slot.pad_size = static_cast<std::uint32_t>(std::min(pad_size, kNetplayMaxPadBytes));
     std::memcpy(slot.predicted, pad, slot.pad_size);
-    NetplayDebugLog("P f=%u p=%u h=%08x b=%08x\n",
-                    frame,
-                    player_index,
-                    PadHash(pad, slot.pad_size),
-                    PadHead(pad, slot.pad_size));
+    if (kNetplayVerboseInputLog) {
+        NetplayDebugLog("P f=%u p=%u h=%08x b=%08x\n",
+                        frame,
+                        player_index,
+                        PadHash(pad, slot.pad_size),
+                        PadHead(pad, slot.pad_size));
+    }
 }
 
 bool NetplayConsumeMispredictFrame(std::uint32_t* out_frame)
