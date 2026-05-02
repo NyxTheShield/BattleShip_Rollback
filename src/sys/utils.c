@@ -9,6 +9,21 @@
 #include <PR/ultratypes.h>
 #include <PR/gu.h>
 
+#ifdef PORT
+#ifdef _MSC_VER
+#include <intrin.h>
+#pragma intrinsic(_ReturnAddress)
+#define SYUTILS_RETURN_ADDRESS() _ReturnAddress()
+#else
+#define SYUTILS_RETURN_ADDRESS() NULL
+#endif
+extern int rollback_crash_log_rng_info_enabled(void);
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern unsigned int rollback_netplay_get_battle_frame(void);
+extern unsigned int rollback_netplay_get_host_frame(void);
+extern int rollback_netplay_is_resim_active(void);
+#endif
+
 // Linear Congruential Generator based on values from Microsoft Visual/Quick C/C++
 s32 sSYUtilsRandomSeed     = 1;
 s32 *sSYUtilsRandomSeedPtr = &sSYUtilsRandomSeed;
@@ -174,10 +189,37 @@ void syUtilsSetRandomSeedPtr(s32 *seedptr)
  * standard. Cast back to s32 for the seed write to preserve the OG bit
  * pattern (the seed is read both signed and unsigned across utils.c
  * but the bit pattern is what matters). */
-u16 syUtilsRandUShort(void)
+static u32 syUtilsRandStep(const char *kind, s32 range, void *caller)
 {
+    s32 seed_before = *sSYUtilsRandomSeedPtr;
     u32 step = ((u32)*sSYUtilsRandomSeedPtr * 214013u) + 2531011u;
     *sSYUtilsRandomSeedPtr = (s32)step;
+
+#ifdef PORT
+    if (rollback_crash_log_rng_info_enabled() != 0)
+    {
+        rollback_crash_log_external("R f=%u h=%u r=%d k=%s bf=%d af=%d out=%u range=%d ra=%p\n",
+            rollback_netplay_get_battle_frame(),
+            rollback_netplay_get_host_frame(),
+            rollback_netplay_is_resim_active(),
+            kind,
+            seed_before,
+            *sSYUtilsRandomSeedPtr,
+            (u32)((step >> 16) & 0xFFFF),
+            range,
+            caller);
+    }
+#else
+    (void)kind;
+    (void)range;
+    (void)caller;
+#endif
+    return step;
+}
+
+u16 syUtilsRandUShort(void)
+{
+    u32 step = syUtilsRandStep("u", 0, SYUTILS_RETURN_ADDRESS());
 
     return (u16)(step >> 16);
 }
@@ -185,8 +227,7 @@ u16 syUtilsRandUShort(void)
 // between 0..1
 f32 syUtilsRandFloat(void)
 {
-    u32 step = ((u32)*sSYUtilsRandomSeedPtr * 214013u) + 2531011u;
-    *sSYUtilsRandomSeedPtr = (s32)step;
+    u32 step = syUtilsRandStep("f", 0, SYUTILS_RETURN_ADDRESS());
 
     return ((step >> 16) & 0xFFFF) / 65536.0F;
 }
@@ -196,7 +237,9 @@ s32 syUtilsRandIntRange(s32 range)
     /* Same UB story as the LCG: u16 * s32 promotes to s32 and can
      * overflow for large ranges. Compute in u32 for defined behavior;
      * the result fits in s32 for any sensible game-side `range`. */
-    return (s32)((u32)syUtilsRandUShort() * (u32)range / 65536u);
+    u32 step = syUtilsRandStep("i", range, SYUTILS_RETURN_ADDRESS());
+
+    return (s32)((u32)((step >> 16) & 0xFFFF) * (u32)range / 65536u);
 }
 
 u8 syUtilsRandTimeUChar(void)

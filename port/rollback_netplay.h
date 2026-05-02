@@ -41,6 +41,7 @@ extern "C" int rollback_crash_log_allocator_info_enabled(void);
 extern "C" int rollback_crash_log_sanitize_info_enabled(void);
 extern "C" int rollback_crash_log_camera_info_enabled(void);
 extern "C" int rollback_crash_log_audio_info_enabled(void);
+extern "C" int rollback_crash_log_rng_info_enabled(void);
 extern "C" std::uint32_t rollback_netplay_get_battle_frame(void);
 extern "C" std::uint32_t rollback_netplay_get_host_frame(void);
 extern "C" RollbackNetplayStats rollback_netplay_get_stats(void);

@@ -100,6 +100,7 @@ struct RollbackNetplayState {
     bool log_sanitize_info;
     bool log_camera_info;
     bool log_audio_info;
+    bool log_rng_info;
     std::uint32_t p1_character;
     std::uint32_t p2_character;
     std::uint32_t stocks;
@@ -188,6 +189,7 @@ struct RollbackNetplayConfig {
     bool log_sanitize_info = false;
     bool log_camera_info = false;
     bool log_audio_info = false;
+    bool log_rng_info = false;
 };
 
 std::string rollback_trim(const std::string& value)
@@ -442,6 +444,8 @@ void rollback_read_config_file(RollbackNetplayConfig& config)
             config.log_camera_info = rollback_parse_bool(value, config.log_camera_info);
         } else if (key == "log_audio_info" || key == "log_audio") {
             config.log_audio_info = rollback_parse_bool(value, config.log_audio_info);
+        } else if (key == "log_rng_info" || key == "log_rng") {
+            config.log_rng_info = rollback_parse_bool(value, config.log_rng_info);
         }
     }
 
@@ -480,7 +484,7 @@ RollbackNetplayConfig rollback_load_config()
     config.resim_test_frame = std::max(1, config.resim_test_frame);
     config.resim_test_window = std::max(1, std::min(config.resim_test_window, static_cast<int>(kRollbackInputHistorySize - 1)));
 
-    rollback_log("SSB64 rollback: config enabled=%d test_delay=%d test_port=%d p1_character=%d p2_character=%d stocks=%d resim_test=%d resim_test_frame=%d resim_test_window=%d disable_vfx=%d disable_effect_gobjs=%d disable_particles=%d disable_effect_render=%d log_weapon=%d log_anim=%d log_effect=%d log_item=%d log_particle=%d log_allocator=%d log_sanitize=%d log_camera=%d log_audio=%d\n",
+    rollback_log("SSB64 rollback: config enabled=%d test_delay=%d test_port=%d p1_character=%d p2_character=%d stocks=%d resim_test=%d resim_test_frame=%d resim_test_window=%d disable_vfx=%d disable_effect_gobjs=%d disable_particles=%d disable_effect_render=%d log_weapon=%d log_anim=%d log_effect=%d log_item=%d log_particle=%d log_allocator=%d log_sanitize=%d log_camera=%d log_audio=%d log_rng=%d\n",
              config.enabled ? 1 : 0,
              config.test_delay_frames,
              config.test_port,
@@ -502,7 +506,8 @@ RollbackNetplayConfig rollback_load_config()
              config.log_allocator_info ? 1 : 0,
              config.log_sanitize_info ? 1 : 0,
              config.log_camera_info ? 1 : 0,
-             config.log_audio_info ? 1 : 0);
+             config.log_audio_info ? 1 : 0,
+             config.log_rng_info ? 1 : 0);
 
     return config;
 }
@@ -1130,6 +1135,11 @@ extern "C" int rollback_crash_log_audio_info_enabled(void)
     return rollback_crash_log_category_enabled(sRollbackNetplay.log_audio_info);
 }
 
+extern "C" int rollback_crash_log_rng_info_enabled(void)
+{
+    return rollback_crash_log_category_enabled(sRollbackNetplay.log_rng_info);
+}
+
 extern "C" std::uint32_t rollback_netplay_get_battle_frame(void)
 {
     return sRollbackNetplay.battle_frame;
@@ -1191,6 +1201,7 @@ void rollback_netplay_init()
     sRollbackNetplay.log_sanitize_info = false;
     sRollbackNetplay.log_camera_info = false;
     sRollbackNetplay.log_audio_info = false;
+    sRollbackNetplay.log_rng_info = false;
     sRollbackNetplay.p1_character = kRollbackDefaultP1Character;
     sRollbackNetplay.p2_character = kRollbackDefaultP2Character;
     sRollbackNetplay.stocks = kRollbackDefaultStocks;
@@ -1238,6 +1249,7 @@ void rollback_netplay_init()
     sRollbackNetplay.log_sanitize_info = config.log_sanitize_info;
     sRollbackNetplay.log_camera_info = config.log_camera_info;
     sRollbackNetplay.log_audio_info = config.log_audio_info;
+    sRollbackNetplay.log_rng_info = config.log_rng_info;
     sRollbackNetplay.crash_log_window_enabled = sRollbackNetplay.resim_test_enabled;
     const std::uint32_t crash_log_anchor =
         (sRollbackNetplay.resim_test_frame > sRollbackNetplay.resim_test_window)

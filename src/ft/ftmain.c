@@ -19,7 +19,6 @@ extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
 extern int rollback_crash_log_anim_info_enabled(void);
 extern int rollback_crash_log_weapon_info_enabled(void);
-extern int rollback_visual_rng_isolated(void);
 #endif
 #include <sys/controller.h>
 
@@ -414,14 +413,7 @@ void ftMainParseMotionEvent(GObj *fighter_gobj, FTStruct *fp, FTMotionScript *ms
     case nFTMotionEventPlaySmashVoice:
         if (!(fp->is_muted))
         {
-            s32 random_seed = syUtilsRandSeed();
-            s32 smash_sfx_index = syUtilsRandIntRange(ARRAY_COUNT(fp->attr->smash_sfx));
-
-            if (rollback_visual_rng_isolated() != 0)
-            {
-                syUtilsSetRandomSeed(random_seed);
-            }
-            ftParamPlayVoice(fp, fp->attr->smash_sfx[smash_sfx_index]);
+            ftParamPlayVoice(fp, fp->attr->smash_sfx[syUtilsRandIntRange(ARRAY_COUNT(fp->attr->smash_sfx))]);
 
             ftMotionEventAdvance(ms, FTMotionEventDefault);
         }
