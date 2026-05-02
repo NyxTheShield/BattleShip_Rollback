@@ -10,6 +10,7 @@ extern void func_800267F4_273F4(void *arg0);
 #ifdef PORT
 extern void port_log(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
+extern int rollback_crash_log_anim_info_enabled(void);
 extern void rollback_crash_log_external(const char* fmt, ...);
 extern void portFixupSprite(void *sprite);
 extern void portFixupBitmap(void *bitmap);
@@ -1418,7 +1419,7 @@ void lbCommonEjectTreeDObj(DObj *dobj)
     {
         port_log("SSB64 rollback: lbCommonEjectTreeDObj missing child dobj=%p parent=%p parent_gobj=%p\n",
                  (void*)dobj, (void*)parent_dobj, (dobj != NULL) ? (void*)dobj->parent_gobj : NULL);
-        if (rollback_crash_log_is_active() != 0)
+        if (rollback_crash_log_anim_info_enabled() != 0)
         {
             rollback_crash_log_external("DOBJ eject noch d=%p par=%p g=%p\n",
                                         (void*)dobj,
@@ -1831,7 +1832,7 @@ sb32 func_ovl0_800C9F70(Mtx *mtx, DObj *dobj, Gfx **dls)
 #ifdef PORT
     if ((attach_dobj == NULL) || (attach_dobj->parent_gobj == NULL))
     {
-        if (rollback_crash_log_is_active() != 0)
+        if (rollback_crash_log_anim_info_enabled() != 0)
         {
             rollback_crash_log_external("DOBJ attach bad d=%p a=%p pg=%p\n",
                                         (void*)dobj,

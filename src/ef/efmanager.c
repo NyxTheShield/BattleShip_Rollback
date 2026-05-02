@@ -18,6 +18,7 @@ extern void port_watchdog_note_gc_context(
     unsigned int proc_priority);
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
+extern int rollback_crash_log_effect_info_enabled(void);
 extern int rollback_vfx_disabled(void);
 extern int rollback_effect_gobjs_disabled(void);
 extern int rollback_visual_rng_isolated(void);
@@ -2530,12 +2531,15 @@ void efManagerVelAddDestroyAnimEnd(GObj *effect_gobj)
             dobj,
             (effect_gobj != NULL) ? effect_gobj->obj_kind : 0,
             (effect_gobj != NULL) ? effect_gobj->gobjproc_head : NULL);
-        rollback_crash_log_external("SSB64 rollback: efManagerVelAddDestroyAnimEnd missing mobj effect=%p ep=%p dobj=%p obj_kind=%u proc_head=%p\n",
-            effect_gobj,
-            ep,
-            dobj,
-            (effect_gobj != NULL) ? effect_gobj->obj_kind : 0,
-            (effect_gobj != NULL) ? effect_gobj->gobjproc_head : NULL);
+        if (rollback_crash_log_effect_info_enabled() != 0)
+        {
+            rollback_crash_log_external("SSB64 rollback: efManagerVelAddDestroyAnimEnd missing mobj effect=%p ep=%p dobj=%p obj_kind=%u proc_head=%p\n",
+                effect_gobj,
+                ep,
+                dobj,
+                (effect_gobj != NULL) ? effect_gobj->obj_kind : 0,
+                (effect_gobj != NULL) ? effect_gobj->gobjproc_head : NULL);
+        }
 #endif
         if (ep != NULL)
         {
@@ -3068,7 +3072,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
         f_index,
         sEFManagerStructsFreeNum,
         sEFManagerStructsAllocFree);
-    if (0 && rollback_crash_log_is_active())
+    if (rollback_crash_log_effect_info_enabled())
     {
         rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect enter pos=(%f,%f,%f) lr=%d f_index=%f free_structs=%d alloc_head=%p\n",
             pos->x,
@@ -3087,14 +3091,17 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
     if (ep == NULL)
     {
 #ifdef PORT
-        rollback_crash_log_external("EF dust no_struct free=%d h=%p\n",
-            sEFManagerStructsFreeNum,
-            sEFManagerStructsAllocFree);
+        if (rollback_crash_log_effect_info_enabled() != 0)
+        {
+            rollback_crash_log_external("EF dust no_struct free=%d h=%p\n",
+                sEFManagerStructsFreeNum,
+                sEFManagerStructsAllocFree);
+        }
 #endif
         return NULL;
     }
 #ifdef PORT
-    if (0 && rollback_crash_log_is_active())
+    if (rollback_crash_log_effect_info_enabled())
     {
         rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after EFStruct ep=%p free_structs=%d next_alloc=%p\n",
             ep,
@@ -3110,14 +3117,17 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
         efManagerSetPrevStructAlloc(ep);
 
 #ifdef PORT
-        rollback_crash_log_external("EF dust no_gobj ep=%p\n", ep);
+        if (rollback_crash_log_effect_info_enabled() != 0)
+        {
+            rollback_crash_log_external("EF dust no_gobj ep=%p\n", ep);
+        }
 #endif
         return NULL;
     }
     effect_gobj->user_data.p = ep;
 
 #ifdef PORT
-    if (0 && rollback_crash_log_is_active())
+    if (rollback_crash_log_effect_info_enabled())
     {
         rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after GObj gobj=%p id=%u kind=%u link=%u prev=%p next=%p ep=%p\n",
             effect_gobj,
@@ -3129,7 +3139,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
             ep);
     }
     port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)lbParticleMakeScriptID, ep, 0x55, 2);
-    if (0 && rollback_crash_log_is_active())
+    if (rollback_crash_log_effect_info_enabled())
     {
         rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect before particle gobj=%p id=%u ep=%p script=0x%x\n",
             effect_gobj,
@@ -3144,7 +3154,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
     {
 #ifdef PORT
         port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)lbParticleAddTransformForStruct, pc, 0x55, 3);
-        if (0 && rollback_crash_log_is_active())
+        if (rollback_crash_log_effect_info_enabled())
         {
             rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect particle ok gobj=%p id=%u ep=%p pc=%p\n",
                 effect_gobj,
@@ -3158,7 +3168,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
         if (xf != NULL)
         {
 #ifdef PORT
-            if (0 && rollback_crash_log_is_active())
+            if (rollback_crash_log_effect_info_enabled())
             {
                 rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect transform ok gobj=%p id=%u ep=%p pc=%p xf=%p users=%d\n",
                     effect_gobj,
@@ -3174,7 +3184,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
 
 #ifdef PORT
             port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)LBParticleProcessStruct, pc, 0x55, 4);
-            if (0 && rollback_crash_log_is_active())
+            if (rollback_crash_log_effect_info_enabled())
             {
                 rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect before LBParticleProcessStruct gobj=%p id=%u ep=%p pc=%p xf=%p users=%d\n",
                     effect_gobj,
@@ -3187,7 +3197,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
 #endif
             LBParticleProcessStruct(pc);
 #ifdef PORT
-            if (0 && rollback_crash_log_is_active())
+            if (rollback_crash_log_effect_info_enabled())
             {
                 rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after LBParticleProcessStruct gobj=%p id=%u ep=%p pc=%p xf=%p users=%d\n",
                     effect_gobj,
@@ -3213,7 +3223,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
             }
 #ifdef PORT
             port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)gcAddGObjProcess, pc, 0x55, 5);
-            if (0 && rollback_crash_log_is_active())
+            if (rollback_crash_log_effect_info_enabled())
             {
                 rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect before gcAddGObjProcess gobj=%p id=%u ep=%p pc=%p xf=%p\n",
                     effect_gobj,
@@ -3225,7 +3235,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
 #endif
             gcAddGObjProcess(effect_gobj, efManagerDustLightProcUpdate, nGCProcessKindFunc, 3);
 #ifdef PORT
-            if (0 && rollback_crash_log_is_active())
+            if (rollback_crash_log_effect_info_enabled())
             {
                 rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after gcAddGObjProcess gobj=%p id=%u ep=%p pc=%p xf=%p\n",
                     effect_gobj,
@@ -3268,7 +3278,7 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
         effect_gobj,
         ep,
         pc);
-    if (0 && rollback_crash_log_is_active())
+    if (rollback_crash_log_effect_info_enabled())
     {
         rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect exit gobj=%p ep=%p pc=%p\n",
             effect_gobj,
@@ -4446,14 +4456,17 @@ void efManagerFoxReflectorSetAnimID(GObj *effect_gobj, s32 anim_id)
 #ifdef PORT
     if ((anim_id < 0) || (anim_id >= ARRAY_COUNT(dEFManagerFoxReflectorAnimJointOffsets)))
     {
-        rollback_crash_log_external("SSB64 rollback reflector: ignored invalid anim_id effect=%p ep=%p anim_id=%d index=%d status=%d obj=%p frame=%f\n",
-            (void*)effect_gobj,
-            (void*)ep,
-            anim_id,
-            (ep != NULL) ? ep->effect_vars.reflector.index : -1,
-            (ep != NULL) ? ep->effect_vars.reflector.status : -1,
-            (effect_gobj != NULL) ? effect_gobj->obj : NULL,
-            (effect_gobj != NULL) ? effect_gobj->anim_frame : 0.0F);
+        if (rollback_crash_log_effect_info_enabled() != 0)
+        {
+            rollback_crash_log_external("SSB64 rollback reflector: ignored invalid anim_id effect=%p ep=%p anim_id=%d index=%d status=%d obj=%p frame=%f\n",
+                (void*)effect_gobj,
+                (void*)ep,
+                anim_id,
+                (ep != NULL) ? ep->effect_vars.reflector.index : -1,
+                (ep != NULL) ? ep->effect_vars.reflector.status : -1,
+                (effect_gobj != NULL) ? effect_gobj->obj : NULL,
+                (effect_gobj != NULL) ? effect_gobj->anim_frame : 0.0F);
+        }
         if (ep != NULL)
         {
             ep->effect_vars.reflector.status = 4;
@@ -4469,14 +4482,17 @@ void efManagerFoxReflectorSetAnimID(GObj *effect_gobj, s32 anim_id)
     if (((uintptr_t)anim_joints == (uintptr_t)0xFFFFFFFFFFFFFFFFull) ||
         ((uintptr_t)anim_joints == (uintptr_t)0xCDCDCDCDCDCDCDCDull))
     {
-        rollback_crash_log_external("SSB64 rollback reflector: skipped invalid anim_joints effect=%p ep=%p anim_id=%d offset=0x%llx anim_joints=%p obj=%p frame=%f\n",
-            (void*)effect_gobj,
-            (void*)ep,
-            anim_id,
-            (unsigned long long)dEFManagerFoxReflectorAnimJointOffsets[anim_id],
-            (void*)anim_joints,
-            (effect_gobj != NULL) ? effect_gobj->obj : NULL,
-            (effect_gobj != NULL) ? effect_gobj->anim_frame : 0.0F);
+        if (rollback_crash_log_effect_info_enabled() != 0)
+        {
+            rollback_crash_log_external("SSB64 rollback reflector: skipped invalid anim_joints effect=%p ep=%p anim_id=%d offset=0x%llx anim_joints=%p obj=%p frame=%f\n",
+                (void*)effect_gobj,
+                (void*)ep,
+                anim_id,
+                (unsigned long long)dEFManagerFoxReflectorAnimJointOffsets[anim_id],
+                (void*)anim_joints,
+                (effect_gobj != NULL) ? effect_gobj->obj : NULL,
+                (effect_gobj != NULL) ? effect_gobj->anim_frame : 0.0F);
+        }
         return;
     }
 #endif

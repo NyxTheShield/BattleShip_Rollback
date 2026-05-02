@@ -5,6 +5,7 @@
 extern void port_log(const char *fmt, ...);
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
+extern int rollback_crash_log_anim_info_enabled(void);
 #endif
 
 // // // // // // // // // // // //
@@ -337,7 +338,7 @@ void ftAnimParseDObjFigatree(DObj *root_dobj)
                 {
                     u16 *raw16 = (u16*)root_dobj->anim_joint.event16;
                     u32 raw32 = *(u32*)root_dobj->anim_joint.event16;
-                    if (0 && rollback_crash_log_is_active() != 0)
+                    if (rollback_crash_log_anim_info_enabled() != 0)
                     {
                         rollback_crash_log_external("SSB64: ftAnimParse BLOCK dobj=%p parent=%p raw16=[0x%04x 0x%04x 0x%04x 0x%04x] raw32=0x%08x pre_wait=%f pre_frame=%f\n",
                             root_dobj, root_dobj->parent_gobj, raw16[0], raw16[1], raw16[2], raw16[3], raw32, root_dobj->anim_wait, root_dobj->anim_frame);
@@ -349,7 +350,7 @@ void ftAnimParseDObjFigatree(DObj *root_dobj)
                     root_dobj->anim_wait += AObjAnimAdvance(root_dobj->anim_joint.event16)->u;
                 }
 #ifdef PORT
-                if (0 && rollback_crash_log_is_active() != 0)
+                if (rollback_crash_log_anim_info_enabled() != 0)
                 {
                     rollback_crash_log_external("SSB64: ftAnimParse BLOCK post_wait=%f event16_now=%p\n",
                         root_dobj->anim_wait, root_dobj->anim_joint.event16);
@@ -490,7 +491,7 @@ void ftAnimParseDObjFigatree(DObj *root_dobj)
 
             case nGCAnimEvent32End:
 #ifdef PORT
-                if (0 && rollback_crash_log_is_active() != 0)
+                if (rollback_crash_log_anim_info_enabled() != 0)
                 {
                     rollback_crash_log_external("SSB64: ftAnimParse END dobj=%p parent_gobj=%p prev_anim_wait=%f prev_anim_frame=%f is_anim_root=%d func_anim=%p\n",
                         root_dobj, root_dobj->parent_gobj, root_dobj->anim_wait, root_dobj->anim_frame,

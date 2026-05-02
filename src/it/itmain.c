@@ -9,6 +9,7 @@
 extern void portFixupStructU16(void *base, unsigned int byte_offset, unsigned int num_words);
 extern void port_log(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
+extern int rollback_crash_log_item_info_enabled(void);
 extern void rollback_crash_log_external(const char* fmt, ...);
 /* The project's shadow <stdlib.h> doesn't expose host getenv/atoi
  * (it's the decomp's slim stdlib). Forward-declare locally for the
@@ -400,7 +401,7 @@ void itMainSetFighterRelease(GObj *item_gobj, Vec3f *vel, f32 throw_mul, u16 sta
     s32 joint_id;
 
 #ifdef PORT
-    if ((rollback_crash_log_is_active() != 0) && (ip != NULL) && (ip->kind == nITKindLinkBomb))
+    if ((rollback_crash_log_item_info_enabled() != 0) && (ip != NULL) && (ip->kind == nITKindLinkBomb))
     {
         DObj *dobj = (item_gobj->obj_kind == nGCCommonAppendDObj) ? DObjGetStruct(item_gobj) : NULL;
         DObj *child_dobj = (dobj != NULL) ? dobj->child : NULL;
@@ -466,7 +467,7 @@ void itMainSetFighterRelease(GObj *item_gobj, Vec3f *vel, f32 throw_mul, u16 sta
     itMainRefreshAttackColl(item_gobj);
 
 #ifdef PORT
-    if ((rollback_crash_log_is_active() != 0) && (ip != NULL) && (ip->kind == nITKindLinkBomb))
+    if ((rollback_crash_log_item_info_enabled() != 0) && (ip != NULL) && (ip->kind == nITKindLinkBomb))
     {
         DObj *dobj = (item_gobj->obj_kind == nGCCommonAppendDObj) ? DObjGetStruct(item_gobj) : NULL;
 

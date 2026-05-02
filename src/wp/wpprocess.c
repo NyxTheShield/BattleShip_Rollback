@@ -6,6 +6,7 @@
 #ifdef PORT
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
+extern int rollback_crash_log_weapon_info_enabled(void);
 #endif
 
 // // // // // // // // // // // //
@@ -470,7 +471,7 @@ void wpProcessProcHitCollisions(GObj *weapon_gobj)
     WPStruct *wp = wpGetStruct(weapon_gobj);
 
 #ifdef PORT
-    if (rollback_crash_log_is_active() != 0)
+    if (rollback_crash_log_weapon_info_enabled() != 0)
     {
         rollback_crash_log_external("WPHIT g=%p id=%u ok=%u obj=%p wp=%p k=%d hn=%d hr=%d hs=%d ph=%p ps=%p po=%p own=%p l=%u nx=%p pv=%p\n",
                                     weapon_gobj,

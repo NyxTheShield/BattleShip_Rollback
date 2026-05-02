@@ -117,6 +117,7 @@ void NetplayJoinWindow::Draw()
     static int port_index = 0;
     static int character_index = 0;
     static int frame_delay = 2;
+    static bool jitter_50ms = false;
 
     if (ImGui::Begin("Netplay Join")) {
         ImGui::TextWrapped("Join a rollback netplay room. You will be Player 2.");
@@ -144,12 +145,14 @@ void NetplayJoinWindow::Draw()
         }
         DrawCharacterCombo("Character", &character_index);
         DrawDelaySlider(&frame_delay);
+        ImGui::Checkbox("50 ms jitter", &jitter_50ms);
 
         if (ImGui::Button("Connect")) {
             NetplayStartJoin(ip_address,
                              kPortChoices[port_index],
                              static_cast<std::uint32_t>(character_index + 1),
-                             static_cast<std::uint32_t>(frame_delay));
+                             static_cast<std::uint32_t>(frame_delay),
+                             jitter_50ms ? 50u : 0u);
         }
 
         DrawStatus();

@@ -7,6 +7,7 @@ extern u16 gSYSinTable[0x800];
 #ifdef PORT
 extern void port_log(const char *fmt, ...);
 extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_particle_info_enabled(void);
 extern int rollback_particles_disabled(void);
 #endif
 
@@ -1616,8 +1617,11 @@ void lbParticleStructFuncRun(GObj *gobj)
 			{
 				port_log("LBP clip bank=%d pc=%p nx=%p pv=%p g=%p fl=%08x\n",
 				         i, (void*)current_pc, (void*)current_pc->next, (void*)prev_pc, (void*)gobj, gobj->flags);
-				rollback_crash_log_external("LBP clip bank=%d pc=%p nx=%p pv=%p g=%p fl=%08x\n",
-				         i, (void*)current_pc, (void*)current_pc->next, (void*)prev_pc, (void*)gobj, gobj->flags);
+				if (rollback_crash_log_particle_info_enabled() != 0)
+				{
+					rollback_crash_log_external("LBP clip bank=%d pc=%p nx=%p pv=%p g=%p fl=%08x\n",
+					         i, (void*)current_pc, (void*)current_pc->next, (void*)prev_pc, (void*)gobj, gobj->flags);
+				}
 				if (prev_pc != NULL)
 				{
 					prev_pc->next = NULL;
@@ -1629,8 +1633,11 @@ void lbParticleStructFuncRun(GObj *gobj)
 			{
 				port_log("LBP self bank=%d pc=%p g=%p fl=%08x\n",
 				         i, (void*)current_pc, (void*)gobj, gobj->flags);
-				rollback_crash_log_external("LBP self bank=%d pc=%p g=%p fl=%08x\n",
-				         i, (void*)current_pc, (void*)gobj, gobj->flags);
+				if (rollback_crash_log_particle_info_enabled() != 0)
+				{
+					rollback_crash_log_external("LBP self bank=%d pc=%p g=%p fl=%08x\n",
+					         i, (void*)current_pc, (void*)gobj, gobj->flags);
+				}
 				current_pc->next = NULL;
 			}
 #endif

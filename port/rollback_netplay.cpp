@@ -91,6 +91,15 @@ struct RollbackNetplayState {
     bool disable_effect_gobjs;
     bool disable_particles;
     bool disable_effect_render;
+    bool log_weapon_info;
+    bool log_anim_info;
+    bool log_effect_info;
+    bool log_item_info;
+    bool log_particle_info;
+    bool log_allocator_info;
+    bool log_sanitize_info;
+    bool log_camera_info;
+    bool log_audio_info;
     std::uint32_t p1_character;
     std::uint32_t p2_character;
     std::uint32_t stocks;
@@ -170,6 +179,15 @@ struct RollbackNetplayConfig {
     bool disable_effect_gobjs = false;
     bool disable_particles = false;
     bool disable_effect_render = false;
+    bool log_weapon_info = false;
+    bool log_anim_info = false;
+    bool log_effect_info = false;
+    bool log_item_info = false;
+    bool log_particle_info = false;
+    bool log_allocator_info = false;
+    bool log_sanitize_info = false;
+    bool log_camera_info = false;
+    bool log_audio_info = false;
 };
 
 std::string rollback_trim(const std::string& value)
@@ -406,6 +424,24 @@ void rollback_read_config_file(RollbackNetplayConfig& config)
             config.disable_particles = rollback_parse_bool(value, config.disable_particles);
         } else if (key == "disable_effect_render") {
             config.disable_effect_render = rollback_parse_bool(value, config.disable_effect_render);
+        } else if (key == "log_weapon_info" || key == "log_weapons") {
+            config.log_weapon_info = rollback_parse_bool(value, config.log_weapon_info);
+        } else if (key == "log_anim_info" || key == "log_anims") {
+            config.log_anim_info = rollback_parse_bool(value, config.log_anim_info);
+        } else if (key == "log_effect_info" || key == "log_effects") {
+            config.log_effect_info = rollback_parse_bool(value, config.log_effect_info);
+        } else if (key == "log_item_info" || key == "log_items") {
+            config.log_item_info = rollback_parse_bool(value, config.log_item_info);
+        } else if (key == "log_particle_info" || key == "log_particles") {
+            config.log_particle_info = rollback_parse_bool(value, config.log_particle_info);
+        } else if (key == "log_allocator_info" || key == "log_allocators") {
+            config.log_allocator_info = rollback_parse_bool(value, config.log_allocator_info);
+        } else if (key == "log_sanitize_info" || key == "log_sanitize") {
+            config.log_sanitize_info = rollback_parse_bool(value, config.log_sanitize_info);
+        } else if (key == "log_camera_info" || key == "log_camera") {
+            config.log_camera_info = rollback_parse_bool(value, config.log_camera_info);
+        } else if (key == "log_audio_info" || key == "log_audio") {
+            config.log_audio_info = rollback_parse_bool(value, config.log_audio_info);
         }
     }
 
@@ -444,7 +480,7 @@ RollbackNetplayConfig rollback_load_config()
     config.resim_test_frame = std::max(1, config.resim_test_frame);
     config.resim_test_window = std::max(1, std::min(config.resim_test_window, static_cast<int>(kRollbackInputHistorySize - 1)));
 
-    rollback_log("SSB64 rollback: config enabled=%d test_delay=%d test_port=%d p1_character=%d p2_character=%d stocks=%d resim_test=%d resim_test_frame=%d resim_test_window=%d disable_vfx=%d disable_effect_gobjs=%d disable_particles=%d disable_effect_render=%d\n",
+    rollback_log("SSB64 rollback: config enabled=%d test_delay=%d test_port=%d p1_character=%d p2_character=%d stocks=%d resim_test=%d resim_test_frame=%d resim_test_window=%d disable_vfx=%d disable_effect_gobjs=%d disable_particles=%d disable_effect_render=%d log_weapon=%d log_anim=%d log_effect=%d log_item=%d log_particle=%d log_allocator=%d log_sanitize=%d log_camera=%d log_audio=%d\n",
              config.enabled ? 1 : 0,
              config.test_delay_frames,
              config.test_port,
@@ -457,7 +493,16 @@ RollbackNetplayConfig rollback_load_config()
              config.disable_vfx ? 1 : 0,
              config.disable_effect_gobjs ? 1 : 0,
              config.disable_particles ? 1 : 0,
-             config.disable_effect_render ? 1 : 0);
+             config.disable_effect_render ? 1 : 0,
+             config.log_weapon_info ? 1 : 0,
+             config.log_anim_info ? 1 : 0,
+             config.log_effect_info ? 1 : 0,
+             config.log_item_info ? 1 : 0,
+             config.log_particle_info ? 1 : 0,
+             config.log_allocator_info ? 1 : 0,
+             config.log_sanitize_info ? 1 : 0,
+             config.log_camera_info ? 1 : 0,
+             config.log_audio_info ? 1 : 0);
 
     return config;
 }
@@ -1035,6 +1080,56 @@ extern "C" int rollback_crash_log_is_active(void)
             sRollbackNetplay.battle_frame <= sRollbackNetplay.crash_log_end) ? 1 : 0;
 }
 
+static int rollback_crash_log_category_enabled(bool enabled)
+{
+    return (enabled && rollback_crash_log_is_active() != 0) ? 1 : 0;
+}
+
+extern "C" int rollback_crash_log_weapon_info_enabled(void)
+{
+    return rollback_crash_log_category_enabled(sRollbackNetplay.log_weapon_info);
+}
+
+extern "C" int rollback_crash_log_anim_info_enabled(void)
+{
+    return rollback_crash_log_category_enabled(sRollbackNetplay.log_anim_info);
+}
+
+extern "C" int rollback_crash_log_effect_info_enabled(void)
+{
+    return rollback_crash_log_category_enabled(sRollbackNetplay.log_effect_info);
+}
+
+extern "C" int rollback_crash_log_item_info_enabled(void)
+{
+    return rollback_crash_log_category_enabled(sRollbackNetplay.log_item_info);
+}
+
+extern "C" int rollback_crash_log_particle_info_enabled(void)
+{
+    return rollback_crash_log_category_enabled(sRollbackNetplay.log_particle_info);
+}
+
+extern "C" int rollback_crash_log_allocator_info_enabled(void)
+{
+    return rollback_crash_log_category_enabled(sRollbackNetplay.log_allocator_info);
+}
+
+extern "C" int rollback_crash_log_sanitize_info_enabled(void)
+{
+    return rollback_crash_log_category_enabled(sRollbackNetplay.log_sanitize_info);
+}
+
+extern "C" int rollback_crash_log_camera_info_enabled(void)
+{
+    return rollback_crash_log_category_enabled(sRollbackNetplay.log_camera_info);
+}
+
+extern "C" int rollback_crash_log_audio_info_enabled(void)
+{
+    return rollback_crash_log_category_enabled(sRollbackNetplay.log_audio_info);
+}
+
 extern "C" std::uint32_t rollback_netplay_get_battle_frame(void)
 {
     return sRollbackNetplay.battle_frame;
@@ -1087,6 +1182,15 @@ void rollback_netplay_init()
     sRollbackNetplay.disable_effect_gobjs = false;
     sRollbackNetplay.disable_particles = false;
     sRollbackNetplay.disable_effect_render = false;
+    sRollbackNetplay.log_weapon_info = false;
+    sRollbackNetplay.log_anim_info = false;
+    sRollbackNetplay.log_effect_info = false;
+    sRollbackNetplay.log_item_info = false;
+    sRollbackNetplay.log_particle_info = false;
+    sRollbackNetplay.log_allocator_info = false;
+    sRollbackNetplay.log_sanitize_info = false;
+    sRollbackNetplay.log_camera_info = false;
+    sRollbackNetplay.log_audio_info = false;
     sRollbackNetplay.p1_character = kRollbackDefaultP1Character;
     sRollbackNetplay.p2_character = kRollbackDefaultP2Character;
     sRollbackNetplay.stocks = kRollbackDefaultStocks;
@@ -1125,6 +1229,15 @@ void rollback_netplay_init()
     sRollbackNetplay.disable_effect_gobjs = config.disable_effect_gobjs;
     sRollbackNetplay.disable_particles = config.disable_particles;
     sRollbackNetplay.disable_effect_render = config.disable_effect_render;
+    sRollbackNetplay.log_weapon_info = config.log_weapon_info;
+    sRollbackNetplay.log_anim_info = config.log_anim_info;
+    sRollbackNetplay.log_effect_info = config.log_effect_info;
+    sRollbackNetplay.log_item_info = config.log_item_info;
+    sRollbackNetplay.log_particle_info = config.log_particle_info;
+    sRollbackNetplay.log_allocator_info = config.log_allocator_info;
+    sRollbackNetplay.log_sanitize_info = config.log_sanitize_info;
+    sRollbackNetplay.log_camera_info = config.log_camera_info;
+    sRollbackNetplay.log_audio_info = config.log_audio_info;
     sRollbackNetplay.crash_log_window_enabled = sRollbackNetplay.resim_test_enabled;
     const std::uint32_t crash_log_anchor =
         (sRollbackNetplay.resim_test_frame > sRollbackNetplay.resim_test_window)
@@ -1704,6 +1817,32 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                                  sRollbackNetplay.rollback_simulation_target,
                                  static_cast<unsigned long long>(expected_hash.state),
                                  static_cast<unsigned long long>(state_hash.state));
+                    rollback_log("SSB64 rollback resim: FAIL detail target=%u battle_expected=0x%016llx battle_actual=0x%016llx stage_expected=0x%016llx stage_actual=0x%016llx counts_expected f/i/w=%u/%u/%u counts_actual f/i/w=%u/%u/%u f0_expected=0x%016llx f0_actual=0x%016llx f1_expected=0x%016llx f1_actual=0x%016llx i0_expected=0x%016llx i0_actual=0x%016llx w0_expected=0x%016llx w0_actual=0x%016llx seed_expected=%d seed_actual=%d\n",
+                                 sRollbackNetplay.rollback_simulation_target,
+                                 static_cast<unsigned long long>(expected_hash.battle),
+                                 static_cast<unsigned long long>(state_hash.battle),
+                                 static_cast<unsigned long long>(expected_hash.stage),
+                                 static_cast<unsigned long long>(state_hash.stage),
+                                 expected_hash.fighter_count,
+                                 expected_hash.item_count,
+                                 expected_hash.weapon_count,
+                                 state_hash.fighter_count,
+                                 state_hash.item_count,
+                                 state_hash.weapon_count,
+                                 static_cast<unsigned long long>(expected_hash.fighters[0]),
+                                 static_cast<unsigned long long>(state_hash.fighters[0]),
+                                 static_cast<unsigned long long>(expected_hash.fighters[1]),
+                                 static_cast<unsigned long long>(state_hash.fighters[1]),
+                                 static_cast<unsigned long long>(expected_hash.items[0]),
+                                 static_cast<unsigned long long>(state_hash.items[0]),
+                                 static_cast<unsigned long long>(expected_hash.weapons[0]),
+                                 static_cast<unsigned long long>(state_hash.weapons[0]),
+                                 expected_frame.trace.random_seed,
+                                 has_state_trace ? state_trace.random_seed : 0);
+                    if (has_state_trace) {
+                        rollback_log_trace_diff(expected_frame.trace, state_trace);
+                        rollback_log_stage_hazard_state("resim-fail");
+                    }
 
                     rollback_recover_target_snapshot(sRollbackNetplay.rollback_simulation_target, "fail");
                 }
@@ -1740,12 +1879,31 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
             }
         } else if (sRollbackNetplay.rollback_simulation_active &&
                    sRollbackNetplay.battle_frame == sRollbackNetplay.rollback_simulation_target) {
+            RollbackFrameSlot& target_slot = rollback_slot_for_frame(sRollbackNetplay.battle_frame);
+            if (target_slot.snapshot != nullptr && rollback_save_state(sRollbackNetplay.battle_frame, target_slot.snapshot)) {
+                target_slot.has_snapshot = true;
+                sRollbackNetplay.saved_snapshots++;
+            } else {
+                target_slot.has_snapshot = false;
+                sRollbackNetplay.failed_saves++;
+                rollback_log("SSB64 rollback resim: failed to save target snapshot frame=%u\n",
+                             sRollbackNetplay.battle_frame);
+            }
             sRollbackNetplay.rollback_simulation_active = false;
             sRollbackNetplay.rollback_simulation_passes++;
             rollback_log("SSB64 netplay resim: complete start=%u target=%u state=0x%016llx\n",
                          sRollbackNetplay.rollback_simulation_start,
                          sRollbackNetplay.rollback_simulation_target,
                          static_cast<unsigned long long>(state_hash.state));
+        }
+        if (sRollbackNetplay.netplay_match_active &&
+            !sRollbackNetplay.rollback_simulation_active &&
+            (sRollbackNetplay.battle_frame == 0 || (sRollbackNetplay.battle_frame % 60) == 0)) {
+            ssb64::NetplaySubmitStateHash(sRollbackNetplay.battle_frame,
+                                          state_hash.state,
+                                          state_hash.battle,
+                                          state_hash.fighters[0],
+                                          state_hash.fighters[1]);
         }
         if (rollback_crash_log_is_active()) {
             rollback_crash_log_external("F f=%u h=%u s=%016llx b=%016llx p0=%016llx p1=%016llx sv=%u fl=%u r=%d\n",

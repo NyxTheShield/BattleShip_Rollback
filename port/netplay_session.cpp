@@ -38,8 +38,16 @@ namespace {
 constexpr std::uint32_t kDefaultNetplayPorts[] = {7777, 7778, 7779, 7780};
 constexpr std::uint32_t kNetplayMagic = 0x42534E50u;
 constexpr std::uint32_t kNetplayStartDelayMs = 500;
+constexpr std::uint32_t kNetplayReceiveTimeoutMs = 1;
 constexpr std::size_t kNetplayInputHistory = 2048;
 constexpr std::size_t kNetplayMaxPadBytes = 64;
+constexpr std::size_t kNetplayPendingSends = 8192;
+constexpr std::uint32_t kNetplayRedundantInputFrames = 8;
+constexpr std::size_t kNetplayHashHistory = 512;
+constexpr std::size_t kNetplayMaxPacketBytes =
+    (sizeof(std::uint64_t) * 4 + sizeof(std::uint32_t) * 2 + 4 > 4 + sizeof(std::uint32_t) * 4 + kNetplayMaxPadBytes)
+        ? (sizeof(std::uint64_t) * 4 + sizeof(std::uint32_t) * 2 + 4)
+        : (4 + sizeof(std::uint32_t) * 4 + kNetplayMaxPadBytes);
 
 #pragma pack(push, 1)
 struct NetplayInputPacket {
@@ -61,6 +69,44 @@ struct NetplayInputSlot {
     std::uint8_t predicted[kNetplayMaxPadBytes];
 };
 
+struct NetplayLocalInputSlot {
+    bool has_input;
+    std::uint32_t frame;
+    std::uint32_t pad_size;
+    std::uint8_t pad[kNetplayMaxPadBytes];
+};
+
+struct NetplayHashPacket {
+    char tag[4];
+    std::uint32_t magic;
+    std::uint32_t frame;
+    std::uint64_t state_hash;
+    std::uint64_t battle_hash;
+    std::uint64_t p0_hash;
+    std::uint64_t p1_hash;
+};
+
+struct NetplayHashSlot {
+    bool has_local;
+    bool has_remote;
+    std::uint32_t frame;
+    std::uint64_t local_state;
+    std::uint64_t local_battle;
+    std::uint64_t local_p0;
+    std::uint64_t local_p1;
+    std::uint64_t remote_state;
+    std::uint64_t remote_battle;
+    std::uint64_t remote_p0;
+    std::uint64_t remote_p1;
+};
+
+struct NetplayPendingSend {
+    bool active;
+    std::chrono::steady_clock::time_point due;
+    NetplayInputPacket packet;
+    std::size_t packet_size;
+};
+
 std::mutex sNetplayMutex;
 std::mutex sNetplaySocketMutex;
 std::mutex sNetplayDebugMutex;
@@ -76,10 +122,14 @@ bool sNetplayHasMispredict = false;
 bool sNetplayHasLatestRemoteFrame[2]{};
 std::uint32_t sNetplayMispredictFrame = 0;
 std::uint32_t sNetplayLatestRemoteFrame[2]{};
+std::uint32_t sNetplayOutboundJitterMs = 0;
 NetplayStartInfo sNetplayStart{};
 SocketHandle sNetplaySocket = kInvalidSocket;
 sockaddr_in sNetplayPeer{};
 NetplayInputSlot sNetplayInputs[2][kNetplayInputHistory]{};
+NetplayLocalInputSlot sNetplayLocalInputs[2][kNetplayInputHistory]{};
+NetplayPendingSend sNetplayPendingSends[kNetplayPendingSends]{};
+NetplayHashSlot sNetplayHashes[kNetplayHashHistory]{};
 
 std::filesystem::path ExeDirectory()
 {
@@ -114,6 +164,18 @@ std::uint32_t PadHead(const void* pad, std::size_t pad_size)
     std::uint32_t head = 0;
     std::memcpy(&head, pad, std::min<std::size_t>(pad_size, sizeof(head)));
     return head;
+}
+
+std::uint64_t HostToNetwork64(std::uint64_t value)
+{
+    const std::uint32_t high = htonl(static_cast<std::uint32_t>(value >> 32));
+    const std::uint32_t low = htonl(static_cast<std::uint32_t>(value & 0xffffffffull));
+    return (static_cast<std::uint64_t>(low) << 32) | high;
+}
+
+std::uint64_t NetworkToHost64(std::uint64_t value)
+{
+    return HostToNetwork64(value);
 }
 
 void ResetNetplayDebugLog(const char* role)
@@ -227,7 +289,7 @@ SocketHandle MakeUdpSocket()
 {
     SocketHandle socket_handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (socket_handle != kInvalidSocket) {
-        SetReceiveTimeout(socket_handle, 250);
+        SetReceiveTimeout(socket_handle, kNetplayReceiveTimeoutMs);
     }
     return socket_handle;
 }
@@ -237,10 +299,34 @@ NetplayInputSlot& InputSlot(std::uint32_t frame, std::uint32_t player_index)
     return sNetplayInputs[player_index % 2][frame % kNetplayInputHistory];
 }
 
+NetplayLocalInputSlot& LocalInputSlot(std::uint32_t frame, std::uint32_t player_index)
+{
+    return sNetplayLocalInputs[player_index % 2][frame % kNetplayInputHistory];
+}
+
+NetplayHashSlot& HashSlot(std::uint32_t frame)
+{
+    return sNetplayHashes[frame % kNetplayHashHistory];
+}
+
+NetplayInputPacket MakeInputPacket(std::uint32_t frame, std::uint32_t player_index, const void* pad, std::size_t pad_size)
+{
+    NetplayInputPacket packet{};
+    std::memcpy(packet.tag, "BNI1", 4);
+    packet.magic = htonl(kNetplayMagic);
+    packet.frame = htonl(frame);
+    packet.player_index = htonl(player_index);
+    packet.pad_size = htonl(static_cast<std::uint32_t>(std::min(pad_size, kNetplayMaxPadBytes)));
+    std::memcpy(packet.pad, pad, std::min(pad_size, kNetplayMaxPadBytes));
+    return packet;
+}
+
 void ClearInputHistory()
 {
     std::lock_guard<std::mutex> lock(sNetplayMutex);
     std::memset(sNetplayInputs, 0, sizeof(sNetplayInputs));
+    std::memset(sNetplayLocalInputs, 0, sizeof(sNetplayLocalInputs));
+    std::memset(sNetplayHashes, 0, sizeof(sNetplayHashes));
     std::memset(sNetplayHasLatestRemoteFrame, 0, sizeof(sNetplayHasLatestRemoteFrame));
     std::memset(sNetplayLatestRemoteFrame, 0, sizeof(sNetplayLatestRemoteFrame));
     sNetplayHasMispredict = false;
@@ -264,6 +350,81 @@ void ClearPublishedSocket(SocketHandle socket_handle)
     }
 }
 
+void ClearPendingSendsLocked()
+{
+    std::memset(sNetplayPendingSends, 0, sizeof(sNetplayPendingSends));
+}
+
+void SetOutboundJitter(std::uint32_t jitter_ms)
+{
+    std::lock_guard<std::mutex> lock(sNetplaySocketMutex);
+    sNetplayOutboundJitterMs = jitter_ms;
+    ClearPendingSendsLocked();
+}
+
+bool QueuePendingSendLocked(const NetplayInputPacket& packet, std::size_t packet_size, std::uint32_t jitter_ms)
+{
+    for (NetplayPendingSend& pending : sNetplayPendingSends) {
+        if (pending.active) {
+            continue;
+        }
+        pending.active = true;
+        pending.due = std::chrono::steady_clock::now() + std::chrono::milliseconds(jitter_ms);
+        pending.packet = packet;
+        pending.packet_size = packet_size;
+        return true;
+    }
+    return false;
+}
+
+void FlushPendingSendsLocked()
+{
+    if (sNetplaySocket == kInvalidSocket || !sNetplayPeerValid) {
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    for (NetplayPendingSend& pending : sNetplayPendingSends) {
+        if (!pending.active || pending.due > now) {
+            continue;
+        }
+
+        const std::uint32_t frame = ntohl(pending.packet.frame);
+        const std::uint32_t player_index = ntohl(pending.packet.player_index);
+        const std::uint32_t pad_size = std::min<std::uint32_t>(ntohl(pending.packet.pad_size), kNetplayMaxPadBytes);
+        const int sent = sendto(sNetplaySocket,
+                                reinterpret_cast<const char*>(&pending.packet),
+                                static_cast<int>(pending.packet_size),
+                                0,
+                                reinterpret_cast<sockaddr*>(&sNetplayPeer),
+                                sizeof(sNetplayPeer));
+        pending.active = false;
+        NetplayDebugLog("DS f=%u p=%u h=%08x b=%08x ok=%u n=%d\n",
+                        frame,
+                        player_index,
+                        PadHash(pending.packet.pad, pad_size),
+                        PadHead(pending.packet.pad, pad_size),
+                        sent > 0 ? 1 : 0,
+                        sent);
+    }
+}
+
+void FlushPendingSends()
+{
+    std::lock_guard<std::mutex> lock(sNetplaySocketMutex);
+    FlushPendingSendsLocked();
+}
+
+int SendInputPacketLocked(const NetplayInputPacket& packet, std::size_t packet_size)
+{
+    return sendto(sNetplaySocket,
+                  reinterpret_cast<const char*>(&packet),
+                  static_cast<int>(packet_size),
+                  0,
+                  reinterpret_cast<sockaddr*>(&sNetplayPeer),
+                  sizeof(sNetplayPeer));
+}
+
 void StoreRemoteInput(const NetplayInputPacket& packet)
 {
     const std::uint32_t frame = ntohl(packet.frame);
@@ -272,12 +433,32 @@ void StoreRemoteInput(const NetplayInputPacket& packet)
 
     std::lock_guard<std::mutex> lock(sNetplayMutex);
     NetplayInputSlot& slot = InputSlot(frame, player_index);
+    const bool had_actual = slot.has_actual && slot.frame == frame;
+    const bool duplicate_actual =
+        had_actual &&
+        slot.pad_size == pad_size &&
+        std::memcmp(slot.actual, packet.pad, pad_size) == 0;
+    if (duplicate_actual) {
+        if (!sNetplayHasLatestRemoteFrame[player_index] || frame > sNetplayLatestRemoteFrame[player_index]) {
+            sNetplayLatestRemoteFrame[player_index] = frame;
+        }
+        sNetplayHasLatestRemoteFrame[player_index] = true;
+        NetplayDebugLog("RD f=%u p=%u h=%08x b=%08x\n",
+                        frame,
+                        player_index,
+                        PadHash(packet.pad, pad_size),
+                        PadHead(packet.pad, pad_size));
+        return;
+    }
+
+    const bool conflicting_actual = had_actual;
     const bool had_prediction = slot.has_prediction && slot.frame == frame;
     const bool mismatched_prediction =
         had_prediction &&
         (slot.pad_size != pad_size || std::memcmp(slot.predicted, packet.pad, pad_size) != 0);
 
     slot.has_actual = true;
+    slot.has_prediction = false;
     slot.frame = frame;
     slot.pad_size = pad_size;
     std::memcpy(slot.actual, packet.pad, pad_size);
@@ -285,13 +466,14 @@ void StoreRemoteInput(const NetplayInputPacket& packet)
         sNetplayLatestRemoteFrame[player_index] = frame;
     }
     sNetplayHasLatestRemoteFrame[player_index] = true;
-    NetplayDebugLog("R f=%u p=%u h=%08x b=%08x pred=%u mm=%u\n",
+    NetplayDebugLog("R f=%u p=%u h=%08x b=%08x pred=%u mm=%u cf=%u\n",
                     frame,
                     player_index,
                     PadHash(packet.pad, pad_size),
                     PadHead(packet.pad, pad_size),
                     had_prediction ? 1 : 0,
-                    mismatched_prediction ? 1 : 0);
+                    mismatched_prediction ? 1 : 0,
+                    conflicting_actual ? 1 : 0);
 
     if (mismatched_prediction) {
         if (!sNetplayHasMispredict || frame < sNetplayMispredictFrame) {
@@ -301,32 +483,83 @@ void StoreRemoteInput(const NetplayInputPacket& packet)
     }
 }
 
+void StoreRemoteHash(const NetplayHashPacket& packet)
+{
+    const std::uint32_t frame = ntohl(packet.frame);
+    const std::uint64_t state_hash = NetworkToHost64(packet.state_hash);
+    const std::uint64_t battle_hash = NetworkToHost64(packet.battle_hash);
+    const std::uint64_t p0_hash = NetworkToHost64(packet.p0_hash);
+    const std::uint64_t p1_hash = NetworkToHost64(packet.p1_hash);
+
+    std::lock_guard<std::mutex> lock(sNetplayMutex);
+    NetplayHashSlot& slot = HashSlot(frame);
+    if (slot.frame != frame) {
+        slot = {};
+        slot.frame = frame;
+    }
+    slot.has_remote = true;
+    slot.remote_state = state_hash;
+    slot.remote_battle = battle_hash;
+    slot.remote_p0 = p0_hash;
+    slot.remote_p1 = p1_hash;
+
+    const bool has_local = slot.has_local;
+    const bool mismatch = has_local &&
+        (slot.local_state != state_hash ||
+         slot.local_battle != battle_hash ||
+         slot.local_p0 != p0_hash ||
+         slot.local_p1 != p1_hash);
+    NetplayDebugLog("RH f=%u s=%016llx b=%016llx p0=%016llx p1=%016llx cmp=%u mm=%u ls=%016llx lb=%016llx lp0=%016llx lp1=%016llx\n",
+                    frame,
+                    static_cast<unsigned long long>(state_hash),
+                    static_cast<unsigned long long>(battle_hash),
+                    static_cast<unsigned long long>(p0_hash),
+                    static_cast<unsigned long long>(p1_hash),
+                    has_local ? 1 : 0,
+                    mismatch ? 1 : 0,
+                    static_cast<unsigned long long>(slot.local_state),
+                    static_cast<unsigned long long>(slot.local_battle),
+                    static_cast<unsigned long long>(slot.local_p0),
+                    static_cast<unsigned long long>(slot.local_p1));
+}
+
 void PollInputPackets(SocketHandle socket_handle)
 {
     for (;;) {
-        NetplayInputPacket packet{};
+        std::uint8_t packet_buffer[kNetplayMaxPacketBytes]{};
         sockaddr_in from_address{};
 #ifdef _WIN32
         int from_length = sizeof(from_address);
 #else
         socklen_t from_length = sizeof(from_address);
 #endif
-        const int received = recvfrom(socket_handle, reinterpret_cast<char*>(&packet), sizeof(packet), 0,
+        const int received = recvfrom(socket_handle, reinterpret_cast<char*>(packet_buffer), sizeof(packet_buffer), 0,
                                       reinterpret_cast<sockaddr*>(&from_address), &from_length);
         if (received <= 0) {
             break;
         }
-        if (received < static_cast<int>(offsetof(NetplayInputPacket, pad)) ||
-            std::memcmp(packet.tag, "BNI1", 4) != 0 ||
-            ntohl(packet.magic) != kNetplayMagic) {
+        if (received < 8) {
             continue;
         }
-        const std::uint32_t pad_size = ntohl(packet.pad_size);
-        if (pad_size > kNetplayMaxPadBytes ||
-            received < static_cast<int>(offsetof(NetplayInputPacket, pad) + pad_size)) {
-            continue;
+        if (received >= static_cast<int>(offsetof(NetplayInputPacket, pad)) &&
+            std::memcmp(packet_buffer, "BNI1", 4) == 0) {
+            auto* input_packet = reinterpret_cast<NetplayInputPacket*>(packet_buffer);
+            if (ntohl(input_packet->magic) != kNetplayMagic) {
+                continue;
+            }
+            const std::uint32_t pad_size = ntohl(input_packet->pad_size);
+            if (pad_size > kNetplayMaxPadBytes ||
+                received < static_cast<int>(offsetof(NetplayInputPacket, pad) + pad_size)) {
+                continue;
+            }
+            StoreRemoteInput(*input_packet);
+        } else if (received >= static_cast<int>(sizeof(NetplayHashPacket)) &&
+                   std::memcmp(packet_buffer, "BNH1", 4) == 0) {
+            auto* hash_packet = reinterpret_cast<NetplayHashPacket*>(packet_buffer);
+            if (ntohl(hash_packet->magic) == kNetplayMagic) {
+                StoreRemoteHash(*hash_packet);
+            }
         }
-        StoreRemoteInput(packet);
     }
 }
 
@@ -563,6 +796,7 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
 
         while (!sNetplayStop.load()) {
             PollInputPackets(socket_handle);
+            FlushPendingSends();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         break;
@@ -573,7 +807,11 @@ void HostThread(std::uint32_t character, std::uint32_t stocks, std::uint32_t fra
     ShutdownSockets();
 }
 
-void JoinThread(std::string ip, std::uint32_t port, std::uint32_t character, std::uint32_t frame_delay)
+void JoinThread(std::string ip,
+                std::uint32_t port,
+                std::uint32_t character,
+                std::uint32_t frame_delay,
+                std::uint32_t outbound_jitter_ms)
 {
     if (!InitSockets()) {
         SetStatus("Join failed: socket init failed");
@@ -599,7 +837,7 @@ void JoinThread(std::string ip, std::uint32_t port, std::uint32_t character, std
 
     SetBoundPort(port);
     SetStatus("Waiting for connection");
-    port_log("SSB64 netplay: joining %s:%u\n", ip.c_str(), port);
+    port_log("SSB64 netplay: joining %s:%u jitter_ms=%u\n", ip.c_str(), port, outbound_jitter_ms);
 
     char join_message[128]{};
     std::snprintf(join_message, sizeof(join_message), "BSNP1 JOIN %08x %u %u",
@@ -687,6 +925,7 @@ void JoinThread(std::string ip, std::uint32_t port, std::uint32_t character, std
 
         while (!sNetplayStop.load()) {
             PollInputPackets(socket_handle);
+            FlushPendingSends();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         break;
@@ -712,6 +951,7 @@ bool NetplayStartHost(std::uint32_t character, std::uint32_t stocks, std::uint32
 {
     StopThread();
     ResetNetplayDebugLog("host");
+    SetOutboundJitter(0);
     {
         std::lock_guard<std::mutex> lock(sNetplayMutex);
         sNetplayPendingStart = false;
@@ -724,7 +964,11 @@ bool NetplayStartHost(std::uint32_t character, std::uint32_t stocks, std::uint32
     return true;
 }
 
-bool NetplayStartJoin(const char* ip, std::uint32_t port, std::uint32_t character, std::uint32_t frame_delay)
+bool NetplayStartJoin(const char* ip,
+                      std::uint32_t port,
+                      std::uint32_t character,
+                      std::uint32_t frame_delay,
+                      std::uint32_t outbound_jitter_ms)
 {
     if (ip == nullptr || ip[0] == '\0') {
         SetStatus("Join failed: missing IP");
@@ -732,6 +976,7 @@ bool NetplayStartJoin(const char* ip, std::uint32_t port, std::uint32_t characte
     }
     StopThread();
     ResetNetplayDebugLog("client");
+    SetOutboundJitter(outbound_jitter_ms);
     {
         std::lock_guard<std::mutex> lock(sNetplayMutex);
         sNetplayPendingStart = false;
@@ -740,13 +985,14 @@ bool NetplayStartJoin(const char* ip, std::uint32_t port, std::uint32_t characte
         sNetplayBoundPort = port;
     }
     ClearInputHistory();
-    sNetplayThread = std::thread(JoinThread, std::string(ip), port, character, frame_delay);
+    sNetplayThread = std::thread(JoinThread, std::string(ip), port, character, frame_delay, outbound_jitter_ms);
     return true;
 }
 
 void NetplayStopSession()
 {
     StopThread();
+    SetOutboundJitter(0);
     {
         std::lock_guard<std::mutex> lock(sNetplayMutex);
         sNetplayMatchActive = false;
@@ -775,13 +1021,15 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
         return;
     }
 
-    NetplayInputPacket packet{};
-    std::memcpy(packet.tag, "BNI1", 4);
-    packet.magic = htonl(kNetplayMagic);
-    packet.frame = htonl(frame);
-    packet.player_index = htonl(player_index);
-    packet.pad_size = htonl(static_cast<std::uint32_t>(std::min(pad_size, kNetplayMaxPadBytes)));
-    std::memcpy(packet.pad, pad, std::min(pad_size, kNetplayMaxPadBytes));
+    const std::uint32_t clamped_pad_size = static_cast<std::uint32_t>(std::min(pad_size, kNetplayMaxPadBytes));
+    {
+        std::lock_guard<std::mutex> input_lock(sNetplayMutex);
+        NetplayLocalInputSlot& local_slot = LocalInputSlot(frame, player_index);
+        local_slot.has_input = true;
+        local_slot.frame = frame;
+        local_slot.pad_size = clamped_pad_size;
+        std::memcpy(local_slot.pad, pad, clamped_pad_size);
+    }
 
     std::lock_guard<std::mutex> lock(sNetplaySocketMutex);
     if (sNetplaySocket == kInvalidSocket || !sNetplayPeerValid) {
@@ -792,17 +1040,119 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
                         PadHead(pad, std::min(pad_size, kNetplayMaxPadBytes)));
         return;
     }
+    FlushPendingSendsLocked();
+
+    std::uint32_t sent_count = 0;
+    std::uint32_t queued_count = 0;
+    std::uint32_t failed_count = 0;
+    for (std::uint32_t history_index = 0; history_index < kNetplayRedundantInputFrames; history_index++) {
+        if (frame < history_index) {
+            break;
+        }
+        const std::uint32_t send_frame = frame - history_index;
+        NetplayLocalInputSlot local_slot{};
+        {
+            std::lock_guard<std::mutex> input_lock(sNetplayMutex);
+            const NetplayLocalInputSlot& stored_slot = LocalInputSlot(send_frame, player_index);
+            if (!stored_slot.has_input || stored_slot.frame != send_frame) {
+                continue;
+            }
+            local_slot = stored_slot;
+        }
+
+        const NetplayInputPacket packet = MakeInputPacket(send_frame, player_index, local_slot.pad, local_slot.pad_size);
+        const std::size_t packet_size = offsetof(NetplayInputPacket, pad) + local_slot.pad_size;
+        if (sNetplayOutboundJitterMs > 0) {
+            const bool queued = QueuePendingSendLocked(packet, packet_size, sNetplayOutboundJitterMs);
+            if (queued) {
+                queued_count++;
+                continue;
+            }
+            failed_count++;
+        }
+
+        const int sent = SendInputPacketLocked(packet, packet_size);
+        if (sent > 0) {
+            sent_count++;
+        } else {
+            failed_count++;
+        }
+    }
+
+    NetplayDebugLog("S f=%u p=%u h=%08x b=%08x sent=%u q=%u fail=%u red=%u\n",
+                    frame,
+                    player_index,
+                    PadHash(pad, clamped_pad_size),
+                    PadHead(pad, clamped_pad_size),
+                    sent_count,
+                    queued_count,
+                    failed_count,
+                    kNetplayRedundantInputFrames);
+}
+
+void NetplaySubmitStateHash(std::uint32_t frame,
+                            std::uint64_t state_hash,
+                            std::uint64_t battle_hash,
+                            std::uint64_t p0_hash,
+                            std::uint64_t p1_hash)
+{
+    {
+        std::lock_guard<std::mutex> lock(sNetplayMutex);
+        NetplayHashSlot& slot = HashSlot(frame);
+        if (slot.frame != frame) {
+            slot = {};
+            slot.frame = frame;
+        }
+        slot.has_local = true;
+        slot.local_state = state_hash;
+        slot.local_battle = battle_hash;
+        slot.local_p0 = p0_hash;
+        slot.local_p1 = p1_hash;
+        if (slot.has_remote) {
+            const bool mismatch =
+                slot.remote_state != state_hash ||
+                slot.remote_battle != battle_hash ||
+                slot.remote_p0 != p0_hash ||
+                slot.remote_p1 != p1_hash;
+            NetplayDebugLog("HC f=%u mm=%u ls=%016llx rs=%016llx lb=%016llx rb=%016llx lp0=%016llx rp0=%016llx lp1=%016llx rp1=%016llx\n",
+                            frame,
+                            mismatch ? 1 : 0,
+                            static_cast<unsigned long long>(state_hash),
+                            static_cast<unsigned long long>(slot.remote_state),
+                            static_cast<unsigned long long>(battle_hash),
+                            static_cast<unsigned long long>(slot.remote_battle),
+                            static_cast<unsigned long long>(p0_hash),
+                            static_cast<unsigned long long>(slot.remote_p0),
+                            static_cast<unsigned long long>(p1_hash),
+                            static_cast<unsigned long long>(slot.remote_p1));
+        }
+    }
+
+    NetplayHashPacket packet{};
+    std::memcpy(packet.tag, "BNH1", 4);
+    packet.magic = htonl(kNetplayMagic);
+    packet.frame = htonl(frame);
+    packet.state_hash = HostToNetwork64(state_hash);
+    packet.battle_hash = HostToNetwork64(battle_hash);
+    packet.p0_hash = HostToNetwork64(p0_hash);
+    packet.p1_hash = HostToNetwork64(p1_hash);
+
+    std::lock_guard<std::mutex> socket_lock(sNetplaySocketMutex);
+    if (sNetplaySocket == kInvalidSocket || !sNetplayPeerValid) {
+        return;
+    }
     const int sent = sendto(sNetplaySocket,
                             reinterpret_cast<const char*>(&packet),
-                            static_cast<int>(offsetof(NetplayInputPacket, pad) + std::min(pad_size, kNetplayMaxPadBytes)),
+                            static_cast<int>(sizeof(packet)),
                             0,
                             reinterpret_cast<sockaddr*>(&sNetplayPeer),
                             sizeof(sNetplayPeer));
-    NetplayDebugLog("S f=%u p=%u h=%08x b=%08x ok=%u n=%d\n",
+    NetplayDebugLog("H f=%u s=%016llx b=%016llx p0=%016llx p1=%016llx ok=%u n=%d\n",
                     frame,
-                    player_index,
-                    PadHash(pad, std::min(pad_size, kNetplayMaxPadBytes)),
-                    PadHead(pad, std::min(pad_size, kNetplayMaxPadBytes)),
+                    static_cast<unsigned long long>(state_hash),
+                    static_cast<unsigned long long>(battle_hash),
+                    static_cast<unsigned long long>(p0_hash),
+                    static_cast<unsigned long long>(p1_hash),
                     sent > 0 ? 1 : 0,
                     sent);
 }

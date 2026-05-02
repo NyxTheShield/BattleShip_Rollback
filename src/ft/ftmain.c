@@ -17,6 +17,9 @@ extern void port_watchdog_note_gc_context(
     unsigned int proc_priority);
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
+extern int rollback_crash_log_anim_info_enabled(void);
+extern int rollback_crash_log_weapon_info_enabled(void);
+extern int rollback_visual_rng_isolated(void);
 #endif
 #include <sys/controller.h>
 
@@ -411,7 +414,14 @@ void ftMainParseMotionEvent(GObj *fighter_gobj, FTStruct *fp, FTMotionScript *ms
     case nFTMotionEventPlaySmashVoice:
         if (!(fp->is_muted))
         {
-            ftParamPlayVoice(fp, fp->attr->smash_sfx[syUtilsRandIntRange(ARRAY_COUNT(fp->attr->smash_sfx))]);
+            s32 random_seed = syUtilsRandSeed();
+            s32 smash_sfx_index = syUtilsRandIntRange(ARRAY_COUNT(fp->attr->smash_sfx));
+
+            if (rollback_visual_rng_isolated() != 0)
+            {
+                syUtilsSetRandomSeed(random_seed);
+            }
+            ftParamPlayVoice(fp, fp->attr->smash_sfx[smash_sfx_index]);
 
             ftMotionEventAdvance(ms, FTMotionEventDefault);
         }
@@ -484,7 +494,7 @@ void ftMainParseMotionEvent(GObj *fighter_gobj, FTStruct *fp, FTMotionScript *ms
                 effect_scatter.z,
                 fp->lr,
                 (ev_kind == nFTMotionEventEffectItemHold) ? TRUE : FALSE);
-            if (0 && rollback_crash_log_is_active())
+            if (rollback_crash_log_anim_info_enabled())
             {
                 rollback_crash_log_external("SSB64 rollback: ft motion effect before make gobj=%p id=%u status=0x%x motion=%d opcode=%u effect_id=%d joint_id=%d flag=0x%x script_next=%p off=(%f,%f,%f) scatter=(%f,%f,%f) lr=%d scale=%d\n",
                     fighter_gobj,
@@ -518,7 +528,7 @@ void ftMainParseMotionEvent(GObj *fighter_gobj, FTStruct *fp, FTMotionScript *ms
                 effect_id,
                 joint_id,
                 ms->p_script);
-            if (0 && rollback_crash_log_is_active())
+            if (rollback_crash_log_anim_info_enabled())
             {
                 rollback_crash_log_external("SSB64 rollback: ft motion effect after make gobj=%p id=%u status=0x%x motion=%d effect_id=%d joint_id=%d script_next=%p\n",
                     fighter_gobj,
@@ -3485,10 +3495,13 @@ void ftMainSearchHitWeapon(GObj *fighter_gobj)
         if (weapon_visited++ >= 4096)
         {
 #ifdef PORT
-            rollback_crash_log_external("SSB64 rollback hit-search: broke weapon walk after cap fighter=%p head=%p current=%p\n",
-                (void*)fighter_gobj,
-                (void*)gGCCommonLinks[nGCCommonLinkIDWeapon],
-                (void*)weapon_gobj);
+            if (rollback_crash_log_weapon_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64 rollback hit-search: broke weapon walk after cap fighter=%p head=%p current=%p\n",
+                    (void*)fighter_gobj,
+                    (void*)gGCCommonLinks[nGCCommonLinkIDWeapon],
+                    (void*)weapon_gobj);
+            }
 #endif
             break;
         }
@@ -3502,16 +3515,19 @@ void ftMainSearchHitWeapon(GObj *fighter_gobj)
             (wp == NULL))
         {
 #ifdef PORT
-            rollback_crash_log_external("SSB64 rollback hit-search: skipped invalid weapon gobj=%p id=%u link=%u kind=%u obj=%p wp=%p next=%p prev=%p fighter=%p\n",
-                (void*)weapon_gobj,
-                weapon_gobj->id,
-                (unsigned)weapon_gobj->link_id,
-                (unsigned)weapon_gobj->obj_kind,
-                (void*)weapon_gobj->obj,
-                (void*)wp,
-                (void*)weapon_gobj->link_next,
-                (void*)weapon_gobj->link_prev,
-                (void*)fighter_gobj);
+            if (rollback_crash_log_weapon_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64 rollback hit-search: skipped invalid weapon gobj=%p id=%u link=%u kind=%u obj=%p wp=%p next=%p prev=%p fighter=%p\n",
+                    (void*)weapon_gobj,
+                    weapon_gobj->id,
+                    (unsigned)weapon_gobj->link_id,
+                    (unsigned)weapon_gobj->obj_kind,
+                    (void*)weapon_gobj->obj,
+                    (void*)wp,
+                    (void*)weapon_gobj->link_next,
+                    (void*)weapon_gobj->link_prev,
+                    (void*)fighter_gobj);
+            }
 #endif
             if (next_weapon_gobj == weapon_gobj)
             {
@@ -3694,12 +3710,15 @@ void ftMainSearchHitWeapon(GObj *fighter_gobj)
         if (next_weapon_gobj == weapon_gobj)
         {
 #ifdef PORT
-            rollback_crash_log_external("SSB64 rollback hit-search: broke weapon self-loop gobj=%p id=%u link=%u wp=%p fighter=%p\n",
-                (void*)weapon_gobj,
-                weapon_gobj->id,
-                (unsigned)weapon_gobj->link_id,
-                (void*)wp,
-                (void*)fighter_gobj);
+            if (rollback_crash_log_weapon_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64 rollback hit-search: broke weapon self-loop gobj=%p id=%u link=%u wp=%p fighter=%p\n",
+                    (void*)weapon_gobj,
+                    weapon_gobj->id,
+                    (unsigned)weapon_gobj->link_id,
+                    (void*)wp,
+                    (void*)fighter_gobj);
+            }
 #endif
             break;
         }
@@ -5010,7 +5029,7 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
         }
         else fp->figatree = NULL;
 #ifdef PORT
-        if (0 && rollback_crash_log_is_active() != 0)
+        if (rollback_crash_log_anim_info_enabled() != 0)
         {
             rollback_crash_log_external("SSB64: ftMainSetStatus - status=0x%x motion=%d figatree=%p anim_flags=0x%08x\n",
                 status_id, motion_id, fp->figatree, motion_desc->anim_desc.word);
@@ -5094,14 +5113,14 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
                 joint->flags = DOBJ_FLAG_NONE;
             }
 #ifdef PORT
-            if (0 && rollback_crash_log_is_active() != 0)
+            if (rollback_crash_log_anim_info_enabled() != 0)
             {
                 rollback_crash_log_external("SSB64: ftMainSetStatus - before figatree attach status=0x%x motion=%d\n", status_id, motion_id);
             }
 #endif
             lbCommonAddFighterPartsFigatree(fp->joints[nFTPartsJointTopN]->child, fp->figatree, frame_begin);
 #ifdef PORT
-            if (0 && rollback_crash_log_is_active() != 0)
+            if (rollback_crash_log_anim_info_enabled() != 0)
             {
                 rollback_crash_log_external("SSB64: ftMainSetStatus - after figatree attach status=0x%x motion=%d\n", status_id, motion_id);
             }
@@ -5209,7 +5228,7 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
         if (frame_begin != 0.0F)
         {
 #ifdef PORT
-            if (0 && rollback_crash_log_is_active() != 0)
+            if (rollback_crash_log_anim_info_enabled() != 0)
             {
                 rollback_crash_log_external("SSB64: ftMainSetStatus - before play forward events status=0x%x motion=%d frame_begin=%f\n",
                     status_id, motion_id, frame_begin);
@@ -5220,14 +5239,14 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
         else
         {
 #ifdef PORT
-            if (0 && rollback_crash_log_is_active() != 0)
+            if (rollback_crash_log_anim_info_enabled() != 0)
             {
                 rollback_crash_log_external("SSB64: ftMainSetStatus - before play all events status=0x%x motion=%d\n", status_id, motion_id);
             }
 #endif
             ftMainPlayAnimEventsAll(fighter_gobj);
 #ifdef PORT
-            if (0 && rollback_crash_log_is_active() != 0)
+            if (rollback_crash_log_anim_info_enabled() != 0)
             {
                 rollback_crash_log_external("SSB64: ftMainSetStatus - after play all events status=0x%x motion=%d\n", status_id, motion_id);
             }
