@@ -2817,6 +2817,53 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
         std::int8_t pupupu_whispy_mouth_texture;
     };
 
+    struct HashAttackRecordState {
+        std::int32_t victim_object;
+        std::uint32_t is_interact_hurt;
+        std::uint32_t is_interact_shield;
+        std::uint32_t is_interact_reflect;
+        std::uint32_t is_interact_absorb;
+        std::uint32_t group_id;
+        std::uint32_t timer_rehit;
+    };
+
+    struct HashFighterAttackCollState {
+        std::int32_t attack_state;
+        std::uint32_t group_id;
+        std::int32_t joint_id;
+        std::int32_t damage;
+        std::int32_t element;
+        Vec3f offset;
+        float size;
+        std::int32_t angle;
+        std::int32_t knockback_scale;
+        std::int32_t knockback_weight;
+        std::int32_t knockback_base;
+        std::int32_t shield_damage;
+        std::uint32_t fgm_level;
+        std::uint32_t fgm_kind;
+        std::uint32_t is_hit_air;
+        std::uint32_t is_hit_ground;
+        std::uint32_t can_rebound;
+        std::uint32_t is_scale_pos;
+        std::uint32_t motion_attack_id;
+        std::uint16_t motion_count;
+        std::uint16_t stat_count;
+        Vec3f pos_curr;
+        Vec3f pos_prev;
+        HashAttackRecordState attack_records[GMATTACKREC_NUM_MAX];
+        FTAttackMatrix attack_matrix;
+    };
+
+    struct HashFighterDamageCollState {
+        std::int32_t hitstatus;
+        std::int32_t joint_id;
+        std::int32_t placement;
+        std::int32_t is_grabbable;
+        Vec3f offset;
+        Vec3f size;
+    };
+
     struct HashFighterState {
         std::int32_t fkind;
         std::int32_t pkind;
@@ -2840,6 +2887,15 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
         FTPlayerInput player_input;
         std::uint16_t motion_count;
         std::uint32_t motion_attack_id;
+        std::uint32_t is_damage_coll_modify;
+        std::int32_t invincible_tics;
+        std::int32_t intangible_tics;
+        std::int32_t special_hitstatus;
+        std::int32_t star_invincible_tics;
+        std::int32_t star_hitstatus;
+        std::int32_t hitstatus;
+        HashFighterAttackCollState attack_colls[ARRAY_COUNT(FTStruct::attack_colls)];
+        HashFighterDamageCollState damage_colls[ARRAY_COUNT(FTStruct::damage_colls)];
     };
 
     struct HashItemState {
@@ -2943,6 +2999,33 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
     std::uint64_t hash = rollback_fnv1a(&out_parts->battle, sizeof(out_parts->battle), kRollbackHashOffset);
     hash = rollback_fnv1a(&out_parts->stage, sizeof(out_parts->stage), hash);
 
+    const auto encode_gobj_reference = [](const GObj* gobj) -> std::int32_t {
+        if (gobj == nullptr) {
+            return 0;
+        }
+        for (std::uint32_t fighter_index = 0; fighter_index < snapshot.fighter_count; fighter_index++) {
+            if (snapshot.fighter_gobjs[fighter_index] == gobj) {
+                return static_cast<std::int32_t>(0x100 + fighter_index);
+            }
+        }
+        for (std::uint32_t item_index = 0; item_index < snapshot.item_count; item_index++) {
+            if (snapshot.item_gobjs[item_index] == gobj) {
+                return static_cast<std::int32_t>(0x200 + item_index);
+            }
+        }
+        for (std::uint32_t weapon_index = 0; weapon_index < snapshot.weapon_count; weapon_index++) {
+            if (snapshot.weapon_gobjs[weapon_index] == gobj) {
+                return static_cast<std::int32_t>(0x300 + weapon_index);
+            }
+        }
+        for (std::uint32_t stage_index = 0; stage_index < snapshot.stage_gobj_count; stage_index++) {
+            if (snapshot.stage_gobjs[stage_index] == gobj) {
+                return static_cast<std::int32_t>(0x400 + stage_index);
+            }
+        }
+        return -1;
+    };
+
     for (std::uint32_t object_index = 0; object_index < snapshot.fighter_count; object_index++) {
         const FTStruct& fighter = snapshot.fighters[object_index];
         HashFighterState fighter_hash{};
@@ -2968,9 +3051,71 @@ bool rollback_hash_state_parts(std::uint32_t frame, RollbackStateHashParts* out_
         fighter_hash.player_input = fighter.input.pl;
         fighter_hash.motion_count = fighter.motion_count;
         fighter_hash.motion_attack_id = fighter.motion_attack_id;
+        fighter_hash.is_damage_coll_modify = fighter.is_damage_coll_modify;
+        fighter_hash.invincible_tics = fighter.invincible_tics;
+        fighter_hash.intangible_tics = fighter.intangible_tics;
+        fighter_hash.special_hitstatus = fighter.special_hitstatus;
+        fighter_hash.star_invincible_tics = fighter.star_invincible_tics;
+        fighter_hash.star_hitstatus = fighter.star_hitstatus;
+        fighter_hash.hitstatus = fighter.hitstatus;
 
         if (fighter.coll_data.p_translate != nullptr) {
             fighter_hash.translate = *fighter.coll_data.p_translate;
+        }
+
+        for (std::uint32_t attack_index = 0; attack_index < ARRAY_COUNT(fighter.attack_colls); attack_index++) {
+            const FTAttackColl& attack_coll = fighter.attack_colls[attack_index];
+            HashFighterAttackCollState& attack_hash = fighter_hash.attack_colls[attack_index];
+
+            attack_hash.attack_state = attack_coll.attack_state;
+            attack_hash.group_id = attack_coll.group_id;
+            attack_hash.joint_id = attack_coll.joint_id;
+            attack_hash.damage = attack_coll.damage;
+            attack_hash.element = attack_coll.element;
+            attack_hash.offset = attack_coll.offset;
+            attack_hash.size = attack_coll.size;
+            attack_hash.angle = attack_coll.angle;
+            attack_hash.knockback_scale = attack_coll.knockback_scale;
+            attack_hash.knockback_weight = attack_coll.knockback_weight;
+            attack_hash.knockback_base = attack_coll.knockback_base;
+            attack_hash.shield_damage = attack_coll.shield_damage;
+            attack_hash.fgm_level = attack_coll.fgm_level;
+            attack_hash.fgm_kind = attack_coll.fgm_kind;
+            attack_hash.is_hit_air = attack_coll.is_hit_air;
+            attack_hash.is_hit_ground = attack_coll.is_hit_ground;
+            attack_hash.can_rebound = attack_coll.can_rebound;
+            attack_hash.is_scale_pos = attack_coll.is_scale_pos;
+            attack_hash.motion_attack_id = attack_coll.motion_attack_id;
+            attack_hash.motion_count = attack_coll.motion_count;
+            attack_hash.stat_count = attack_coll.stat_count;
+            attack_hash.pos_curr = attack_coll.pos_curr;
+            attack_hash.pos_prev = attack_coll.pos_prev;
+            attack_hash.attack_matrix = attack_coll.attack_matrix;
+
+            for (std::uint32_t record_index = 0; record_index < ARRAY_COUNT(attack_coll.attack_records); record_index++) {
+                const GMAttackRecord& attack_record = attack_coll.attack_records[record_index];
+                HashAttackRecordState& record_hash = attack_hash.attack_records[record_index];
+
+                record_hash.victim_object = encode_gobj_reference(attack_record.victim_gobj);
+                record_hash.is_interact_hurt = attack_record.victim_flags.is_interact_hurt;
+                record_hash.is_interact_shield = attack_record.victim_flags.is_interact_shield;
+                record_hash.is_interact_reflect = attack_record.victim_flags.is_interact_reflect;
+                record_hash.is_interact_absorb = attack_record.victim_flags.is_interact_absorb;
+                record_hash.group_id = attack_record.victim_flags.group_id;
+                record_hash.timer_rehit = attack_record.victim_flags.timer_rehit;
+            }
+        }
+
+        for (std::uint32_t damage_index = 0; damage_index < ARRAY_COUNT(fighter.damage_colls); damage_index++) {
+            const FTDamageColl& damage_coll = fighter.damage_colls[damage_index];
+            HashFighterDamageCollState& damage_hash = fighter_hash.damage_colls[damage_index];
+
+            damage_hash.hitstatus = damage_coll.hitstatus;
+            damage_hash.joint_id = damage_coll.joint_id;
+            damage_hash.placement = damage_coll.placement;
+            damage_hash.is_grabbable = damage_coll.is_grabbable;
+            damage_hash.offset = damage_coll.offset;
+            damage_hash.size = damage_coll.size;
         }
 
         out_parts->fighters[object_index] = rollback_fnv1a(&fighter_hash, sizeof(fighter_hash), kRollbackHashOffset);
