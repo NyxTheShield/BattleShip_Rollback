@@ -47,7 +47,7 @@ constexpr std::uint32_t kTraversalPort = 6364;
 constexpr const char* kTraversalProtocol = "N02TRAV1";
 constexpr std::size_t kNetplayInputHistory = 2048;
 constexpr std::size_t kNetplayMaxPadBytes = 64;
-constexpr std::uint32_t kNetplayRedundantInputFrames = 8;
+constexpr std::uint32_t kNetplayRedundantInputFrames = 64;
 constexpr std::size_t kNetplayHashHistory = 512;
 constexpr bool kNetplayVerboseInputLog = false;
 constexpr std::size_t kNetplayMaxPacketBytes =
@@ -1837,6 +1837,25 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
                         failed_count,
                         kNetplayRedundantInputFrames);
     }
+}
+
+bool NetplayGetLocalPad(std::uint32_t frame, std::uint32_t player_index, void* out_pad, std::size_t pad_size)
+{
+    if (out_pad == nullptr || pad_size == 0) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> input_lock(sNetplayMutex);
+    const NetplayLocalInputSlot& local_slot = LocalInputSlot(frame, player_index);
+    if (!local_slot.has_input || local_slot.frame != frame) {
+        return false;
+    }
+
+    std::memset(out_pad, 0, pad_size);
+    std::memcpy(out_pad,
+                local_slot.pad,
+                std::min(pad_size, static_cast<std::size_t>(local_slot.pad_size)));
+    return true;
 }
 
 void NetplaySubmitStateHash(std::uint32_t frame,

@@ -19,6 +19,9 @@ extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
 extern int rollback_crash_log_anim_info_enabled(void);
 extern int rollback_crash_log_weapon_info_enabled(void);
+extern int rollback_crash_log_state_info_enabled(void);
+extern unsigned int rollback_netplay_get_battle_frame(void);
+extern int rollback_netplay_is_resim_active(void);
 #endif
 #include <sys/controller.h>
 
@@ -1424,6 +1427,18 @@ void ftMainProcUpdateInterrupt(GObj *fighter_gobj)
     u16 button_hold;
     u16 button_hold_com;
     f32 this_jostle;
+#ifdef PORT
+    s8 rollback_input_old_stick_x = 0;
+    s8 rollback_input_old_stick_y = 0;
+    s8 rollback_input_old_prev_x = 0;
+    s8 rollback_input_old_prev_y = 0;
+    u16 rollback_input_old_hold = 0;
+    s32 rollback_input_controller_index = -1;
+    s8 rollback_input_raw_stick_x = 0;
+    s8 rollback_input_raw_stick_y = 0;
+    u16 rollback_input_raw_hold = 0;
+    sb32 rollback_input_log = FALSE;
+#endif
 
     if (!(this_fp->is_control_disable))
     {
@@ -1433,6 +1448,18 @@ void ftMainProcUpdateInterrupt(GObj *fighter_gobj)
     {
         pl = &this_fp->input.pl;
 
+#ifdef PORT
+        rollback_input_log = (rollback_crash_log_state_info_enabled() != 0);
+        if (rollback_input_log != FALSE)
+        {
+            rollback_input_old_stick_x = pl->stick_range.x;
+            rollback_input_old_stick_y = pl->stick_range.y;
+            rollback_input_old_prev_x = pl->stick_prev.x;
+            rollback_input_old_prev_y = pl->stick_prev.y;
+            rollback_input_old_hold = pl->button_hold;
+        }
+#endif
+
         pl->stick_prev.x = pl->stick_range.x;
         pl->stick_prev.y = pl->stick_range.y;
 
@@ -1441,6 +1468,25 @@ void ftMainProcUpdateInterrupt(GObj *fighter_gobj)
         case nFTPlayerKindMan:
             controller = this_fp->input.controller;
             button_hold = controller->button_hold;
+#ifdef PORT
+            if (rollback_input_log != FALSE)
+            {
+                s32 controller_index;
+
+                rollback_input_raw_stick_x = controller->stick_range.x;
+                rollback_input_raw_stick_y = controller->stick_range.y;
+                rollback_input_raw_hold = button_hold;
+
+                for (controller_index = 0; controller_index < MAXCONTROLLERS; controller_index++)
+                {
+                    if (&gSYControllerDevices[controller_index] == controller)
+                    {
+                        rollback_input_controller_index = controller_index;
+                        break;
+                    }
+                }
+            }
+#endif
 
             if (button_hold & R_TRIG)
             {
@@ -1471,6 +1517,14 @@ void ftMainProcUpdateInterrupt(GObj *fighter_gobj)
         next:
             cp = &this_fp->input.cp;
             button_hold_com = this_fp->input.cp.button_inputs;
+#ifdef PORT
+            if (rollback_input_log != FALSE)
+            {
+                rollback_input_raw_stick_x = cp->stick_range.x;
+                rollback_input_raw_stick_y = cp->stick_range.y;
+                rollback_input_raw_hold = button_hold_com;
+            }
+#endif
 
             if (button_hold_com & R_TRIG)
             {
@@ -1512,6 +1566,37 @@ void ftMainProcUpdateInterrupt(GObj *fighter_gobj)
             pl->stick_range.x *= 0.5F;
             pl->stick_range.y *= 0.5F;
         }
+#ifdef PORT
+        if (rollback_input_log != FALSE)
+        {
+            rollback_crash_log_external(
+                "INP bf=%u sim=%d player=%d pkind=%d ctrl=%d ctrlp=%p raw=%d,%d old=%d,%d oldprev=%d,%d prev=%d,%d cur=%d,%d hold old/raw/new=%04x/%04x/%04x tap=%04x rel=%04x status=0x%x motion=%d hitlag=%u\n",
+                rollback_netplay_get_battle_frame(),
+                rollback_netplay_is_resim_active(),
+                this_fp->player,
+                this_fp->pkind,
+                rollback_input_controller_index,
+                this_fp->input.controller,
+                rollback_input_raw_stick_x,
+                rollback_input_raw_stick_y,
+                rollback_input_old_stick_x,
+                rollback_input_old_stick_y,
+                rollback_input_old_prev_x,
+                rollback_input_old_prev_y,
+                pl->stick_prev.x,
+                pl->stick_prev.y,
+                pl->stick_range.x,
+                pl->stick_range.y,
+                rollback_input_old_hold,
+                rollback_input_raw_hold,
+                pl->button_hold,
+                pl->button_tap,
+                pl->button_release,
+                this_fp->status_id,
+                this_fp->motion_id,
+                this_fp->hitlag_tics);
+        }
+#endif
         if (pl->stick_range.x >= 20)
         {
             if (pl->stick_prev.x >= 20)

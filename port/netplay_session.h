@@ -32,6 +32,7 @@ bool NetplayStartJoinTraversal(const char* code,
 void NetplayStopSession();
 bool NetplayConsumeStart(NetplayStartInfo* out_start);
 void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, const void* pad, std::size_t pad_size);
+bool NetplayGetLocalPad(std::uint32_t frame, std::uint32_t player_index, void* out_pad, std::size_t pad_size);
 void NetplaySubmitStateHash(std::uint32_t frame,
                             std::uint64_t state_hash,
                             std::uint64_t battle_hash,
