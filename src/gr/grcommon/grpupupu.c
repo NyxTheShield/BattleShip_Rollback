@@ -5,6 +5,8 @@
 #include <reloc_data.h>
 extern void *func_800269C0_275C0(u16 id);
 
+#define GRPUPUPU_FREEZE_WHISPY 1
+
 // // // // // // // // // // // //
 //                               //
 //          ENUMERATORS          //
@@ -375,6 +377,18 @@ void grPupupuWhispyUpdateBlink(void)
 // 0x80105EF4
 void grPupupuUpdateWhispyStatus(void)
 {
+#if GRPUPUPU_FREEZE_WHISPY
+    gGRCommonStruct.pupupu.whispy_status = nGRPupupuWhispyWindStatusSleep;
+    gGRCommonStruct.pupupu.whispy_wind_wait = 0x7FFF;
+    gGRCommonStruct.pupupu.whispy_wind_duration = 0;
+    gGRCommonStruct.pupupu.whispy_blink_wait = 0x7FFF;
+    gGRCommonStruct.pupupu.whispy_eyes_status   =
+    gGRCommonStruct.pupupu.whispy_mouth_status  =
+    gGRCommonStruct.pupupu.whispy_mouth_texture =
+    gGRCommonStruct.pupupu.whispy_eyes_texture  = -1;
+    return;
+#endif
+
     switch (gGRCommonStruct.pupupu.whispy_status)
     {
     case nGRPupupuWhispyWindStatusSleep:
@@ -678,8 +692,15 @@ void grPupupuInitAll(void)
 
     gGRCommonStruct.pupupu.lr_players           = 1;
 
+#if GRPUPUPU_FREEZE_WHISPY
+    gGRCommonStruct.pupupu.whispy_status        = nGRPupupuWhispyWindStatusSleep;
+    gGRCommonStruct.pupupu.whispy_wind_wait     = 0x7FFF;
+    gGRCommonStruct.pupupu.whispy_wind_duration = 0;
+    gGRCommonStruct.pupupu.whispy_blink_wait    = 0x7FFF;
+#else
     gGRCommonStruct.pupupu.whispy_wind_wait     = syUtilsRandIntRange(GRPUPUPU_WHISPY_WAIT_DURATION_RANDOM) + GRPUPUPU_WHISPY_WAIT_DURATION_BASE;
     gGRCommonStruct.pupupu.whispy_blink_wait    = syUtilsRandIntRange(GRPUPUPU_WHISPY_BLINK_WAIT_RANDOM)    + GRPUPUPU_WHISPY_BLINK_WAIT_BASE;
+#endif
 
     gGRCommonStruct.pupupu.flowers_back_status  =
     gGRCommonStruct.pupupu.flowers_front_status = 0;

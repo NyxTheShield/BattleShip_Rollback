@@ -1125,7 +1125,7 @@ void HostThread(std::uint32_t character,
         start.p1_character = ClampCharacter(character);
         start.p2_character = remote_character;
         start.stocks = ClampStocks(stocks);
-        start.frame_delay = ClampDelay(frame_delay);
+        start.frame_delay = ClampDelay(std::max(frame_delay, remote_delay));
         start.local_player_index = 0;
         const std::uint32_t start_nonce = MakeStartNonce();
 
@@ -1481,7 +1481,6 @@ void JoinThread(std::string ip,
             NetplayDebugLog("JR bad\n");
             continue;
         }
-        start.frame_delay = ClampDelay(frame_delay);
         std::snprintf(ack_message, sizeof(ack_message), "BSNP1 ACK %08x %08x", kNetplayMagic, start_nonce);
         std::snprintf(go_ack_message, sizeof(go_ack_message), "BSNP1 GOACK %08x %08x", kNetplayMagic, start_nonce);
 

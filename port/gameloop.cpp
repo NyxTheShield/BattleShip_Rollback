@@ -503,6 +503,12 @@ void PortPushFrame(void)
 			window->HandleEvents();
 		}
 	}
+
+	if (rollback_netplay_should_stall_frame()) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		return;
+	}
+
 	/* Propagate the previous frame's queued framebuffer (if any) to VI's
 	 * "current" slot. The scheduler's CheckReadyFramebuffer fnCheck reads
 	 * osViGetCurrent/NextFramebuffer to decide whether the slot the game

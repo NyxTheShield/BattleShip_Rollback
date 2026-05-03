@@ -43,6 +43,7 @@ constexpr std::size_t kRollbackInputHistorySize = 120;
 struct RollbackFrameSlot {
     bool has_input;
     bool has_snapshot;
+    bool has_predicted_netplay_input;
     RollbackInputFrame input;
     RollbackInputFrame game_input;
     RollbackSnapshot* snapshot;
@@ -72,11 +73,7 @@ struct RollbackNetplayState {
     std::uint32_t playback_hash_mismatches;
     std::uint32_t playback_rng_only_mismatches;
     std::uint32_t playback_hash_matches;
-    bool resim_test_enabled;
     bool rollback_simulation_active;
-    bool resim_test_completed;
-    std::uint32_t resim_test_frame;
-    std::uint32_t resim_test_window;
     std::uint32_t rollback_simulation_start;
     std::uint32_t rollback_simulation_target;
     std::uint32_t rollback_simulation_passes;
@@ -118,6 +115,8 @@ struct RollbackNetplayState {
     std::uint8_t netplay_local_input_pad[kRollbackInputHistorySize][kRollbackMaxPadBytes];
     std::uint8_t netplay_last_remote_pad[kRollbackMaxPadBytes];
     bool netplay_has_last_remote_pad;
+    bool netplay_has_pace_stall_log_frame;
+    std::uint32_t netplay_last_pace_stall_log_frame;
     std::ofstream record_file;
     std::string active_replay_path;
     std::vector<RollbackReplayFrame> playback_frames;
@@ -159,9 +158,7 @@ constexpr std::uint32_t kRollbackHashMismatchLogLimit = 20;
 constexpr std::uint32_t kRollbackPlaybackInputLeadFrames = 0;
 constexpr std::uint32_t kRollbackCrashLogPreTargetFrames = 10;
 constexpr std::uint32_t kRollbackCrashLogPostTargetFrames = 10;
-constexpr std::uint32_t kNetplayMaxRemoteFrameAdvantage = 12;
-constexpr std::uint32_t kNetplayFramePaceWaitMs = 2;
-constexpr std::uint32_t kNetplayFramePaceMaxWaits = 1;
+constexpr std::uint32_t kNetplayMaxPredictionFrames = 10;
 constexpr bool kNetplayVerboseInputLog = false;
 
 bool rollback_trace_equal_except_rng(const RollbackStateTrace& expected, const RollbackStateTrace& actual)
@@ -172,8 +169,6 @@ bool rollback_trace_equal_except_rng(const RollbackStateTrace& expected, const R
     actual_without_rng.random_seed = 0;
     return std::memcmp(&expected_without_rng, &actual_without_rng, sizeof(expected_without_rng)) == 0;
 }
-constexpr std::uint32_t kRollbackCrashLogPreSnapshotFrames = 10;
-
 struct RollbackNetplayConfig {
     bool enabled = false;
     int test_delay_frames = 0;
@@ -181,9 +176,8 @@ struct RollbackNetplayConfig {
     int p1_character = static_cast<int>(kRollbackDefaultP1Character);
     int p2_character = static_cast<int>(kRollbackDefaultP2Character);
     int stocks = static_cast<int>(kRollbackDefaultStocks);
-    bool resim_test = false;
-    int resim_test_frame = 300;
-    int resim_test_window = 30;
+    int stress_test_interval = static_cast<int>(kRollbackStressTestIntervalFrames);
+    int stress_test_window = static_cast<int>(kRollbackStressTestWindowFrames);
     bool disable_vfx = false;
     bool disable_effect_gobjs = false;
     bool disable_particles = false;
@@ -425,12 +419,10 @@ void rollback_read_config_file(RollbackNetplayConfig& config)
             config.p2_character = rollback_parse_int(value, config.p2_character);
         } else if (key == "stocks") {
             config.stocks = rollback_parse_int(value, config.stocks);
-        } else if (key == "resim_test") {
-            config.resim_test = rollback_parse_bool(value, config.resim_test);
-        } else if (key == "resim_test_frame") {
-            config.resim_test_frame = rollback_parse_int(value, config.resim_test_frame);
-        } else if (key == "resim_test_window") {
-            config.resim_test_window = rollback_parse_int(value, config.resim_test_window);
+        } else if (key == "stress_test_interval") {
+            config.stress_test_interval = rollback_parse_int(value, config.stress_test_interval);
+        } else if (key == "stress_test_window") {
+            config.stress_test_window = rollback_parse_int(value, config.stress_test_window);
         } else if (key == "disable_vfx") {
             config.disable_vfx = rollback_parse_bool(value, config.disable_vfx);
         } else if (key == "disable_effect_gobjs") {
@@ -502,19 +494,18 @@ RollbackNetplayConfig rollback_load_config()
     config.p1_character = std::max(static_cast<int>(kRollbackMinCharacter), std::min(config.p1_character, static_cast<int>(kRollbackMaxCharacter)));
     config.p2_character = std::max(static_cast<int>(kRollbackMinCharacter), std::min(config.p2_character, static_cast<int>(kRollbackMaxCharacter)));
     config.stocks = std::max(static_cast<int>(kRollbackMinStocks), std::min(config.stocks, static_cast<int>(kRollbackMaxStocks)));
-    config.resim_test_frame = std::max(1, config.resim_test_frame);
-    config.resim_test_window = std::max(1, std::min(config.resim_test_window, static_cast<int>(kRollbackInputHistorySize - 1)));
+    config.stress_test_interval = std::max(1, config.stress_test_interval);
+    config.stress_test_window = std::max(1, std::min(config.stress_test_window, static_cast<int>(kRollbackInputHistorySize - 1)));
 
-    rollback_log("SSB64 rollback: config enabled=%d test_delay=%d test_port=%d p1_character=%d p2_character=%d stocks=%d resim_test=%d resim_test_frame=%d resim_test_window=%d disable_vfx=%d disable_effect_gobjs=%d disable_particles=%d disable_effect_render=%d log_weapon=%d log_anim=%d log_effect=%d log_item=%d log_particle=%d log_allocator=%d log_sanitize=%d log_camera=%d log_audio=%d log_rng=%d log_state=%d record_netplay_replays=%d\n",
+    rollback_log("SSB64 rollback: config enabled=%d test_delay=%d test_port=%d p1_character=%d p2_character=%d stocks=%d stress_interval=%d stress_window=%d disable_vfx=%d disable_effect_gobjs=%d disable_particles=%d disable_effect_render=%d log_weapon=%d log_anim=%d log_effect=%d log_item=%d log_particle=%d log_allocator=%d log_sanitize=%d log_camera=%d log_audio=%d log_rng=%d log_state=%d record_netplay_replays=%d\n",
              config.enabled ? 1 : 0,
              config.test_delay_frames,
              config.test_port,
              config.p1_character,
              config.p2_character,
              config.stocks,
-             config.resim_test ? 1 : 0,
-             config.resim_test_frame,
-             config.resim_test_window,
+             config.stress_test_interval,
+             config.stress_test_window,
              config.disable_vfx ? 1 : 0,
              config.disable_effect_gobjs ? 1 : 0,
              config.disable_particles ? 1 : 0,
@@ -729,19 +720,21 @@ void rollback_reset_session_modes()
     sRollbackNetplay.playback_rng_only_mismatches = 0;
     sRollbackNetplay.playback_hash_matches = 0;
     sRollbackNetplay.rollback_simulation_active = false;
-    sRollbackNetplay.resim_test_completed = false;
     sRollbackNetplay.rollback_simulation_passes = 0;
     sRollbackNetplay.rollback_simulation_failures = 0;
     sRollbackNetplay.stress_test_enabled = false;
-    sRollbackNetplay.stress_test_next_target = kRollbackStressTestIntervalFrames;
-    sRollbackNetplay.stress_test_interval = kRollbackStressTestIntervalFrames;
-    sRollbackNetplay.stress_test_window = kRollbackStressTestWindowFrames;
+    sRollbackNetplay.stress_test_next_target = sRollbackNetplay.stress_test_interval;
+    sRollbackNetplay.crash_log_window_enabled = false;
+    sRollbackNetplay.crash_log_start = 0;
+    sRollbackNetplay.crash_log_end = 0;
     sRollbackNetplay.netplay_match_active = false;
     sRollbackNetplay.netplay_local_player_index = 0;
     sRollbackNetplay.netplay_frame_delay = 0;
     sRollbackNetplay.netplay_hash_audit_until = 0;
     rollback_clear_netplay_local_delay_queue();
     sRollbackNetplay.netplay_has_last_remote_pad = false;
+    sRollbackNetplay.netplay_has_pace_stall_log_frame = false;
+    sRollbackNetplay.netplay_last_pace_stall_log_frame = UINT32_MAX;
     std::memset(sRollbackNetplay.netplay_last_remote_pad, 0, sizeof(sRollbackNetplay.netplay_last_remote_pad));
     sRollbackNetplay.playback_frames.clear();
     sRollbackNetplay.active_replay_path.clear();
@@ -1105,11 +1098,6 @@ void rollback_log_battle_transition()
     } else {
         rollback_close_recording();
         if (sRollbackNetplay.playback_active) {
-            if (sRollbackNetplay.resim_test_enabled && !sRollbackNetplay.resim_test_completed) {
-                rollback_log("SSB64 rollback resim: not reached; frame=%u window=%u\n",
-                             sRollbackNetplay.resim_test_frame,
-                             sRollbackNetplay.resim_test_window);
-            }
             rollback_log("SSB64 rollback replay: playback ended; hash_matches=%u hash_mismatches=%u rng_only=%u resim_passes=%u resim_failures=%u\n",
                          sRollbackNetplay.playback_hash_matches,
                          sRollbackNetplay.playback_hash_mismatches,
@@ -1260,11 +1248,7 @@ void rollback_netplay_init()
     sRollbackNetplay.delayed_input_logs = 0;
     sRollbackNetplay.test_delay_frames = 0;
     sRollbackNetplay.test_delay_controller = 0;
-    sRollbackNetplay.resim_test_enabled = false;
     sRollbackNetplay.rollback_simulation_active = false;
-    sRollbackNetplay.resim_test_completed = false;
-    sRollbackNetplay.resim_test_frame = 300;
-    sRollbackNetplay.resim_test_window = 30;
     sRollbackNetplay.rollback_simulation_start = 0;
     sRollbackNetplay.rollback_simulation_target = 0;
     sRollbackNetplay.rollback_simulation_passes = 0;
@@ -1323,9 +1307,9 @@ void rollback_netplay_init()
     sRollbackNetplay.p1_character = static_cast<std::uint32_t>(config.p1_character);
     sRollbackNetplay.p2_character = static_cast<std::uint32_t>(config.p2_character);
     sRollbackNetplay.stocks = static_cast<std::uint32_t>(config.stocks);
-    sRollbackNetplay.resim_test_enabled = config.resim_test;
-    sRollbackNetplay.resim_test_frame = static_cast<std::uint32_t>(config.resim_test_frame);
-    sRollbackNetplay.resim_test_window = static_cast<std::uint32_t>(config.resim_test_window);
+    sRollbackNetplay.stress_test_interval = static_cast<std::uint32_t>(config.stress_test_interval);
+    sRollbackNetplay.stress_test_window = static_cast<std::uint32_t>(config.stress_test_window);
+    sRollbackNetplay.stress_test_next_target = sRollbackNetplay.stress_test_interval;
     sRollbackNetplay.disable_vfx = config.disable_vfx;
     sRollbackNetplay.disable_effect_gobjs = config.disable_effect_gobjs;
     sRollbackNetplay.disable_particles = config.disable_particles;
@@ -1342,24 +1326,17 @@ void rollback_netplay_init()
     sRollbackNetplay.log_rng_info = config.log_rng_info;
     sRollbackNetplay.log_state_info = config.log_state_info;
     sRollbackNetplay.record_netplay_replays = config.record_netplay_replays;
-    sRollbackNetplay.crash_log_window_enabled = sRollbackNetplay.resim_test_enabled;
-    const std::uint32_t crash_log_anchor =
-        (sRollbackNetplay.resim_test_frame > sRollbackNetplay.resim_test_window)
-            ? (sRollbackNetplay.resim_test_frame - sRollbackNetplay.resim_test_window)
-            : 0;
-    sRollbackNetplay.crash_log_start =
-        (crash_log_anchor > kRollbackCrashLogPreSnapshotFrames)
-            ? (crash_log_anchor - kRollbackCrashLogPreSnapshotFrames)
-            : 0;
-    sRollbackNetplay.crash_log_end = sRollbackNetplay.resim_test_frame + kRollbackCrashLogPostTargetFrames;
+    sRollbackNetplay.crash_log_window_enabled = false;
+    sRollbackNetplay.crash_log_start = 0;
+    sRollbackNetplay.crash_log_end = 0;
 
     {
         std::ofstream crash_log(rollback_get_crash_log_path(), std::ios::trunc);
         if (crash_log.is_open()) {
-            crash_log << "INIT t=" << sRollbackNetplay.resim_test_frame
+            crash_log << "INIT stress_interval=" << sRollbackNetplay.stress_test_interval
+                      << " stress_window=" << sRollbackNetplay.stress_test_window
                       << " w=" << sRollbackNetplay.crash_log_start
                       << ".." << sRollbackNetplay.crash_log_end
-                      << " rw=" << sRollbackNetplay.resim_test_window
                       << " en=" << (sRollbackNetplay.crash_log_window_enabled ? 1 : 0)
                       << "\n";
         }
@@ -1373,16 +1350,6 @@ void rollback_netplay_init()
             rollback_log("SSB64 rollback: local delay test active; port=%zu delay=%d frames\n",
                      sRollbackNetplay.test_delay_controller + 1,
                      sRollbackNetplay.test_delay_frames);
-        }
-        if (sRollbackNetplay.resim_test_enabled) {
-            rollback_log("SSB64 rollback replay: resim test armed; frame=%u window=%u\n",
-                         sRollbackNetplay.resim_test_frame,
-                         sRollbackNetplay.resim_test_window);
-            rollback_crash_log_external("ARM t=%u w=%u..%u rw=%u\n",
-                                        sRollbackNetplay.resim_test_frame,
-                                        sRollbackNetplay.crash_log_start,
-                                        sRollbackNetplay.crash_log_end,
-                                        sRollbackNetplay.resim_test_window);
         }
     }
     if (sRollbackNetplay.allocation_failed) {
@@ -1476,10 +1443,60 @@ void rollback_netplay_begin_frame(std::uint32_t host_frame)
     input_frame.frame = sRollbackNetplay.battle_frame;
     frame_slot.game_input.frame = sRollbackNetplay.battle_frame;
     frame_slot.has_input = true;
+    frame_slot.has_predicted_netplay_input = false;
     if (!sRollbackNetplay.rollback_simulation_active) {
         frame_slot.has_snapshot = false;
     }
 
+}
+
+bool rollback_netplay_should_stall_frame()
+{
+    if (!sRollbackNetplay.battle_active ||
+        !sRollbackNetplay.netplay_match_active ||
+        sRollbackNetplay.rollback_simulation_active ||
+        !ssb64::NetplayIsMatchActive()) {
+        return false;
+    }
+
+    const std::uint32_t local_player_index = sRollbackNetplay.netplay_local_player_index;
+    const std::uint32_t remote_player_index = (local_player_index == 0) ? 1u : 0u;
+    std::uint32_t latest_remote_frame = 0;
+
+    if (!ssb64::NetplayGetLatestRemoteFrame(remote_player_index, &latest_remote_frame)) {
+        if (sRollbackNetplay.battle_frame <= kNetplayMaxPredictionFrames) {
+            return false;
+        }
+        if (!sRollbackNetplay.netplay_has_pace_stall_log_frame ||
+            sRollbackNetplay.netplay_last_pace_stall_log_frame != sRollbackNetplay.battle_frame) {
+            ssb64::NetplayDebugLog("W f=%u rp=%u lr=none lead>%u cap=%u\n",
+                                   sRollbackNetplay.battle_frame,
+                                   remote_player_index,
+                                   kNetplayMaxPredictionFrames,
+                                   kNetplayMaxPredictionFrames);
+            sRollbackNetplay.netplay_has_pace_stall_log_frame = true;
+            sRollbackNetplay.netplay_last_pace_stall_log_frame = sRollbackNetplay.battle_frame;
+        }
+        return true;
+    }
+
+    if (sRollbackNetplay.battle_frame <= latest_remote_frame + kNetplayMaxPredictionFrames) {
+        return false;
+    }
+
+    if (!sRollbackNetplay.netplay_has_pace_stall_log_frame ||
+        sRollbackNetplay.netplay_last_pace_stall_log_frame != sRollbackNetplay.battle_frame) {
+        ssb64::NetplayDebugLog("W f=%u rp=%u lr=%u lead=%u cap=%u\n",
+                               sRollbackNetplay.battle_frame,
+                               remote_player_index,
+                               latest_remote_frame,
+                               sRollbackNetplay.battle_frame - latest_remote_frame,
+                               kNetplayMaxPredictionFrames);
+        sRollbackNetplay.netplay_has_pace_stall_log_frame = true;
+        sRollbackNetplay.netplay_last_pace_stall_log_frame = sRollbackNetplay.battle_frame;
+    }
+
+    return true;
 }
 
 void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_t pad_stride)
@@ -1529,23 +1546,6 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
     input_frame.pad_count = static_cast<std::uint32_t>(controller_count);
     game_input_frame.frame = sRollbackNetplay.battle_frame;
     game_input_frame.pad_count = static_cast<std::uint32_t>(controller_count);
-
-    if (network_match && !sRollbackNetplay.rollback_simulation_active) {
-        for (std::uint32_t wait_count = 0; wait_count < kNetplayFramePaceMaxWaits; wait_count++) {
-            std::uint32_t latest_remote_frame = 0;
-            if (!ssb64::NetplayGetLatestRemoteFrame(remote_player_index, &latest_remote_frame) ||
-                sRollbackNetplay.battle_frame <= latest_remote_frame + kNetplayMaxRemoteFrameAdvantage) {
-                break;
-            }
-            if (wait_count == 0 && (sRollbackNetplay.battle_frame % 30) == 0) {
-                ssb64::NetplayDebugLog("W f=%u rp=%u lr=%u\n",
-                                       sRollbackNetplay.battle_frame,
-                                       remote_player_index,
-                                       latest_remote_frame);
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(kNetplayFramePaceWaitMs));
-        }
-    }
 
     if (sRollbackNetplay.playback_active) {
         const std::uint32_t playback_input_frame = sRollbackNetplay.battle_frame + kRollbackPlaybackInputLeadFrames;
@@ -1647,6 +1647,7 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
                                                 remote_player_index,
                                                 input_frame.pads[controller_index],
                                                 copy_size);
+                frame_slot.has_predicted_netplay_input = true;
                 input_sources[controller_index] = 'P';
                 if (kNetplayVerboseInputLog) {
                     ssb64::NetplayDebugLog("A f=%u p=%zu src=last h=%08x b=%08x\n",
@@ -1661,6 +1662,7 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
                                                 remote_player_index,
                                                 input_frame.pads[controller_index],
                                                 copy_size);
+                frame_slot.has_predicted_netplay_input = true;
                 input_sources[controller_index] = 'Z';
                 if (kNetplayVerboseInputLog) {
                     ssb64::NetplayDebugLog("A f=%u p=%zu src=zero h=%08x b=%08x\n",
@@ -1782,11 +1784,10 @@ bool rollback_netplay_load_stress_test_session(const char* replay_path)
     }
 
     sRollbackNetplay.stress_test_enabled = true;
-    sRollbackNetplay.stress_test_next_target = kRollbackStressTestIntervalFrames;
-    sRollbackNetplay.stress_test_interval = kRollbackStressTestIntervalFrames;
-    sRollbackNetplay.stress_test_window = kRollbackStressTestWindowFrames;
-    sRollbackNetplay.resim_test_enabled = false;
-    sRollbackNetplay.resim_test_completed = false;
+    sRollbackNetplay.stress_test_next_target = sRollbackNetplay.stress_test_interval;
+    sRollbackNetplay.crash_log_window_enabled = true;
+    sRollbackNetplay.crash_log_start = 0;
+    sRollbackNetplay.crash_log_end = UINT32_MAX;
 
     rollback_log("SSB64 rollback stress: playback stress test active; interval=%u window=%u input=%s\n",
                  sRollbackNetplay.stress_test_interval,
@@ -2087,13 +2088,6 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                 rollback_begin_simulation(stress_target, sRollbackNetplay.stress_test_window);
             }
 
-            if (sRollbackNetplay.resim_test_enabled &&
-                !sRollbackNetplay.resim_test_completed &&
-                !sRollbackNetplay.rollback_simulation_active &&
-                sRollbackNetplay.battle_frame >= sRollbackNetplay.resim_test_frame) {
-                sRollbackNetplay.resim_test_completed = true;
-                rollback_begin_simulation(sRollbackNetplay.battle_frame, sRollbackNetplay.resim_test_window);
-            }
         } else if (sRollbackNetplay.rollback_simulation_active &&
                    sRollbackNetplay.battle_frame == sRollbackNetplay.rollback_simulation_target) {
             RollbackFrameSlot& target_slot = rollback_slot_for_frame(sRollbackNetplay.battle_frame);
@@ -2119,9 +2113,15 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
         const bool audit_hash_frame =
             sRollbackNetplay.netplay_match_active &&
             sRollbackNetplay.battle_frame <= sRollbackNetplay.netplay_hash_audit_until;
+        const bool can_submit_netplay_hash =
+            sRollbackNetplay.netplay_match_active &&
+            !frame_slot.has_predicted_netplay_input;
         if (sRollbackNetplay.netplay_match_active &&
-            !sRollbackNetplay.rollback_simulation_active &&
-            (audit_hash_frame || sRollbackNetplay.battle_frame == 0 || (sRollbackNetplay.battle_frame % 60) == 0)) {
+            can_submit_netplay_hash &&
+            (sRollbackNetplay.rollback_simulation_active ||
+             audit_hash_frame ||
+             sRollbackNetplay.battle_frame == 0 ||
+             (sRollbackNetplay.battle_frame % 60) == 0)) {
             ssb64::NetplaySubmitStateHash(sRollbackNetplay.battle_frame,
                                           state_hash.state,
                                           state_hash.battle,
