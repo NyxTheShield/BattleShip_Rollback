@@ -6,8 +6,13 @@
  */
 
 #include <ssb_types.h>
+#include <ft/ftdef.h>
+#include <gr/grdef.h>
+#include <gr/ground.h>
 #include <sc/scene.h>
 #include <sc/scmanager.h>
+#include <sys/taskman.h>
+#include <sys/utils.h>
 
 u8 port_diag_get_scene_curr(void)
 {
@@ -17,6 +22,127 @@ u8 port_diag_get_scene_curr(void)
 u8 port_diag_get_scene_prev(void)
 {
 	return gSCManagerSceneData.scene_prev;
+}
+
+s32 port_diag_is_vs_battle_playable(void)
+{
+	if ((gSCManagerSceneData.scene_curr != nSCKindVSBattle) || (gSCManagerBattleState == NULL)) {
+		return FALSE;
+	}
+	switch (gSCManagerBattleState->game_status) {
+	case nSCBattleGameStatusGo:
+	case nSCBattleGameStatusPause:
+	case nSCBattleGameStatusUnpause:
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+void port_diag_reset_rollback_rng(void)
+{
+	syUtilsSetRandomSeed(0x5EED1234);
+	syUtilsSetVisualRandomSeed(0x5EED1234);
+}
+
+void port_diag_set_rollback_rng(s32 seed)
+{
+	syUtilsSetRandomSeed(seed);
+	syUtilsSetVisualRandomSeed(seed);
+}
+
+void port_diag_reset_rollback_stage(void)
+{
+	if ((gSCManagerBattleState == NULL) || (gSCManagerBattleState->gkind != nGRKindPupupu)) {
+		return;
+	}
+
+	gGRCommonStruct.pupupu.leaves_xf = NULL;
+	gGRCommonStruct.pupupu.dust_xf = NULL;
+	gGRCommonStruct.pupupu.whispy_eyes_status = -1;
+	gGRCommonStruct.pupupu.whispy_mouth_status = -1;
+	gGRCommonStruct.pupupu.whispy_mouth_texture = -1;
+	gGRCommonStruct.pupupu.whispy_eyes_texture = -1;
+	gGRCommonStruct.pupupu.whispy_status = 0;
+	gGRCommonStruct.pupupu.lr_players = 1;
+	gGRCommonStruct.pupupu.whispy_wind_wait = syUtilsRandIntRange(GRPUPUPU_WHISPY_WAIT_DURATION_RANDOM) + GRPUPUPU_WHISPY_WAIT_DURATION_BASE;
+	gGRCommonStruct.pupupu.whispy_wind_duration = 0;
+	gGRCommonStruct.pupupu.whispy_blink_wait = syUtilsRandIntRange(GRPUPUPU_WHISPY_BLINK_WAIT_RANDOM) + GRPUPUPU_WHISPY_BLINK_WAIT_BASE;
+	gGRCommonStruct.pupupu.flowers_back_status = 0;
+	gGRCommonStruct.pupupu.flowers_front_status = 0;
+	gGRCommonStruct.pupupu.flowers_back_wait = 15;
+	gGRCommonStruct.pupupu.flowers_front_wait = 22;
+	gGRCommonStruct.pupupu.rumble_wait = 0;
+}
+
+s32 port_diag_start_rollback_vs_battle(s32 p1_character, s32 p2_character, s32 stocks)
+{
+	s32 i;
+	s32 p1_fkind;
+	s32 p2_fkind;
+
+	if (p1_character < 1) p1_character = 1;
+	if (p1_character > 12) p1_character = 12;
+	if (p2_character < 1) p2_character = 1;
+	if (p2_character > 12) p2_character = 12;
+	if (stocks < 1) stocks = 1;
+	if (stocks > 99) stocks = 99;
+
+	p1_fkind = nFTKindPlayableStart + (p1_character - 1);
+	p2_fkind = nFTKindPlayableStart + (p2_character - 1);
+
+	gSCManagerTransferBattleState = dSCManagerDefaultBattleState;
+	gSCManagerTransferBattleState.game_type = nSCBattleGameTypeRoyal;
+	gSCManagerTransferBattleState.gkind = nGRKindPupupu;
+	gSCManagerTransferBattleState.is_team_battle = FALSE;
+	gSCManagerTransferBattleState.game_rules = SCBATTLE_GAMERULE_STOCK;
+	gSCManagerTransferBattleState.pl_count = 2;
+	gSCManagerTransferBattleState.cp_count = 0;
+	gSCManagerTransferBattleState.stocks = stocks;
+	gSCManagerTransferBattleState.time_limit = 0;
+	gSCManagerTransferBattleState.handicap = nSCBattleHandicapOff;
+	gSCManagerTransferBattleState.is_team_attack = FALSE;
+	gSCManagerTransferBattleState.is_stage_select = TRUE;
+	gSCManagerTransferBattleState.damage_ratio = 100;
+	gSCManagerTransferBattleState.item_toggles = 0;
+	gSCManagerTransferBattleState.item_appearance_rate = nSCBattleItemSwitchNone;
+	gSCManagerTransferBattleState.is_show_score = FALSE;
+	gSCManagerTransferBattleState.is_reset_players = FALSE;
+	gSCManagerTransferBattleState.game_status = nSCBattleGameStatusWait;
+
+	for (i = 0; i < GMCOMMON_PLAYERS_MAX; i++)
+	{
+		gSCManagerTransferBattleState.players[i].player = i;
+		gSCManagerTransferBattleState.players[i].team = i;
+		gSCManagerTransferBattleState.players[i].color = i;
+		gSCManagerTransferBattleState.players[i].tag = i;
+		gSCManagerTransferBattleState.players[i].handicap = 9;
+		gSCManagerTransferBattleState.players[i].level = 3;
+		gSCManagerTransferBattleState.players[i].costume = 0;
+		gSCManagerTransferBattleState.players[i].shade = 0;
+		gSCManagerTransferBattleState.players[i].is_single_stockicon = FALSE;
+		gSCManagerTransferBattleState.players[i].stock_count = stocks;
+		gSCManagerTransferBattleState.players[i].pkind = nFTPlayerKindNot;
+		gSCManagerTransferBattleState.players[i].fkind = nFTKindNull;
+	}
+
+	gSCManagerTransferBattleState.players[0].pkind = nFTPlayerKindMan;
+	gSCManagerTransferBattleState.players[0].fkind = p1_fkind;
+	gSCManagerTransferBattleState.players[0].color = 0;
+	gSCManagerTransferBattleState.players[0].tag = 0;
+
+	gSCManagerTransferBattleState.players[1].pkind = nFTPlayerKindMan;
+	gSCManagerTransferBattleState.players[1].fkind = p2_fkind;
+	gSCManagerTransferBattleState.players[1].color = 1;
+	gSCManagerTransferBattleState.players[1].tag = 1;
+
+	gSCManagerSceneData.gkind = nGRKindPupupu;
+	gSCManagerSceneData.scene_prev = gSCManagerSceneData.scene_curr;
+	gSCManagerSceneData.scene_curr = nSCKindVSBattle;
+	gSCManagerSceneData.is_reset = FALSE;
+	syTaskmanSetLoadScene();
+
+	return TRUE;
 }
 
 const char *port_diag_get_scene_name(u8 id)

@@ -375,6 +375,10 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/debug_tools
 )
 
+set_source_files_properties(port/rollback_state.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
 ################################################################################
 # Link libultraship and Torch
 ################################################################################
@@ -383,12 +387,20 @@ add_dependencies(${PROJECT_NAME} libultraship TorchExternal)
 add_dependencies(ssb64_game GenerateCreditsAssets)
 target_link_libraries(${PROJECT_NAME} PRIVATE libultraship)
 
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+        -D SRC="${CMAKE_CURRENT_SOURCE_DIR}/config.ini"
+        -D DST="$<TARGET_FILE_DIR:${PROJECT_NAME}>/config.ini"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_default_config.cmake"
+)
+
 ################################################################################
 # Platform-specific settings
 ################################################################################
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
     target_link_options(${PROJECT_NAME} PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+    target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32)
     # DMA functions (osEPiStartDma, osPiStartDma) are provided by LUS.
     # Game DMA code is no-opped via #ifdef PORT in dma.c, so no /FORCE needed.
     target_compile_options(${PROJECT_NAME} PRIVATE /utf-8)

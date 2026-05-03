@@ -2,6 +2,7 @@
 #include <sys/debug.h>
 
 extern void port_log(const char *fmt, ...);
+extern void rollback_crash_log_external(const char* fmt, ...);
 
 // // // // // // // // // // // //
 //                               //
@@ -400,14 +401,50 @@ void unref_8000B618(GObj *gobj, DObjTraDesc *dobjtra, DObj **dobjs)
 // 0x8000B70C
 void gcRemoveDObjAll(GObj *gobj)
 {
+#ifdef PORT
+    u32 visited;
+#endif
+
     if (gobj == NULL)
     {
         gobj = gGCCurrentCommon;
     }
+#ifdef PORT
+    visited = 0;
+    while (DObjGetStruct(gobj) != NULL)
+    {
+        DObj *dobj = DObjGetStruct(gobj);
+
+        if (++visited > 256)
+        {
+            port_log("SSB64 rollback: gcRemoveDObjAll capped gobj=%p id=%u obj=%p\n",
+                     (void*)gobj, gobj->id, gobj->obj);
+            rollback_crash_log_external("DOBJ rm cap g=%p id=%u obj=%p\n",
+                                        (void*)gobj, gobj->id, gobj->obj);
+            gobj->obj = NULL;
+            gobj->obj_kind = nGCCommonAppendNone;
+            break;
+        }
+        gcEjectDObj(dobj);
+        if (DObjGetStruct(gobj) == dobj)
+        {
+            port_log("SSB64 rollback: gcRemoveDObjAll stuck root gobj=%p id=%u dobj=%p child=%p sib=%p parent=%p\n",
+                     (void*)gobj, gobj->id, (void*)dobj,
+                     (void*)dobj->child, (void*)dobj->sib_next, (void*)dobj->parent);
+            rollback_crash_log_external("DOBJ rm stuck g=%p id=%u d=%p ch=%p sib=%p par=%p\n",
+                                        (void*)gobj, gobj->id, (void*)dobj,
+                                        (void*)dobj->child, (void*)dobj->sib_next, (void*)dobj->parent);
+            gobj->obj = NULL;
+            gobj->obj_kind = nGCCommonAppendNone;
+            break;
+        }
+    }
+#else
     while (DObjGetStruct(gobj) != NULL)
     {
         gcEjectDObj(DObjGetStruct(gobj));
     }
+#endif
 }
 
 // 0x8000B760

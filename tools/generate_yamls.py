@@ -256,7 +256,7 @@ def parse_reloc_data_header(header_path):
     id_to_name = {}
     pattern = re.compile(r'#define\s+(ll(\w+)FileID)\s+\(\(intptr_t\)(0x[0-9a-fA-F]+)\)')
 
-    with open(header_path, 'r') as f:
+    with open(header_path, 'r', encoding='utf-8') as f:
         for line in f:
             m = pattern.match(line.strip())
             if m:

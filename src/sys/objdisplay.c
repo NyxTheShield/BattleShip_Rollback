@@ -81,6 +81,7 @@ extern bool portRelocDescribePointer(const void *ptr, uintptr_t *out_base, size_
 extern char *getenv(const char *name);
 extern int atoi(const char *nptr);
 extern unsigned long strtoul(const char *nptr, char **endptr, int base);
+extern void rollback_crash_log_external(const char *fmt, ...);
 
 static s32 gcRenderDiagLimit(void)
 {
@@ -2008,7 +2009,26 @@ void gcDrawDObjDLLinks(DObj *dobj, DObjDLLink *dl_link)
 
     list_id = -1;
 
-    if ((dl_link != NULL) && (dobj->flags == DOBJ_FLAG_NONE))
+    if ((dobj == NULL) || (dl_link == NULL))
+    {
+        return;
+    }
+
+#ifdef PORT
+    if ((dl_link->list_id < 0) || (dl_link->list_id >= ARRAY_COUNT(gSYTaskmanDLHeads)))
+    {
+        port_log("SSB64 rollback: gcDrawDObjDLLinks invalid first list_id=%d dobj=%p dl_link=%p dl=%p flags=0x%04x parent_gobj=%p\n",
+                 dl_link->list_id,
+                 dobj,
+                 dl_link,
+                 dl_link->dl,
+                 dobj->flags,
+                 dobj->parent_gobj);
+        return;
+    }
+#endif
+
+    if (dobj->flags == DOBJ_FLAG_NONE)
     {
         dl_start = gSYTaskmanDLHeads[dl_link->list_id];
         num = gcPrepDObjMatrix(&gSYTaskmanDLHeads[dl_link->list_id], dobj);
@@ -2036,6 +2056,19 @@ void gcDrawDObjDLLinks(DObj *dobj, DObjDLLink *dl_link)
 
         while ((++dl_link)->list_id != ARRAY_COUNT(gSYTaskmanDLHeads))
         {
+#ifdef PORT
+            if ((dl_link->list_id < 0) || (dl_link->list_id >= ARRAY_COUNT(gSYTaskmanDLHeads)))
+            {
+                port_log("SSB64 rollback: gcDrawDObjDLLinks invalid chained list_id=%d dobj=%p dl_link=%p dl=%p flags=0x%04x parent_gobj=%p\n",
+                         dl_link->list_id,
+                         dobj,
+                         dl_link,
+                         dl_link->dl,
+                         dobj->flags,
+                         dobj->parent_gobj);
+                break;
+            }
+#endif
             if (dl_link->dl != NULL)
             {
                 Gfx *dl_curr = dl_start;
@@ -2104,6 +2137,10 @@ void gcDrawDObjTreeDLLinks(DObj *dobj)
 
     ptr = NULL;
 
+    if (dobj == NULL)
+    {
+        return;
+    }
     if (!(dobj->flags & DOBJ_FLAG_HIDDEN))
     {
         bak = gGCScaleX;
@@ -2115,6 +2152,30 @@ void gcDrawDObjTreeDLLinks(DObj *dobj)
         {
             while (dl_link->list_id != ARRAY_COUNT(gSYTaskmanDLHeads))
             {
+#ifdef PORT
+                if ((dl_link->list_id < 0) || (dl_link->list_id >= ARRAY_COUNT(gSYTaskmanDLHeads)))
+                {
+                    port_log("SSB64 rollback: gcDrawDObjTreeDLLinks invalid list_id=%d dobj=%p dl_link=%p dl=%p flags=0x%04x parent_gobj=%p child=%p sib=%p\n",
+                             dl_link->list_id,
+                             (void*)dobj,
+                             (void*)dl_link,
+                             (void*)(uintptr_t)dl_link->dl,
+                             dobj->flags,
+                             (void*)dobj->parent_gobj,
+                             (void*)dobj->child,
+                             (void*)dobj->sib_next);
+                    rollback_crash_log_external("SSB64 rollback: gcDrawDObjTreeDLLinks invalid list_id=%d dobj=%p dl_link=%p dl=%p flags=0x%04x parent_gobj=%p child=%p sib=%p\n",
+                                                dl_link->list_id,
+                                                (void*)dobj,
+                                                (void*)dl_link,
+                                                (void*)(uintptr_t)dl_link->dl,
+                                                dobj->flags,
+                                                (void*)dobj->parent_gobj,
+                                                (void*)dobj->child,
+                                                (void*)dobj->sib_next);
+                    break;
+                }
+#endif
                 if (dl_link->dl != NULL)
                 {
                     while (sGCCurrentDL != sGCForwardDLs[dl_link->list_id])

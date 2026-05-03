@@ -3,6 +3,11 @@
 #include <sc/scene.h>
 #include <reloc_data.h>
 
+#ifdef PORT
+#define syUtilsRandFloat syUtilsRandVisualFloat
+#define syUtilsRandIntRange syUtilsRandVisualIntRange
+#endif
+
 // // // // // // // // // // // //
 //                               //
 //       EXTERNAL VARIABLES      //

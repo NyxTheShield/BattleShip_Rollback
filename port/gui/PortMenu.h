@@ -24,11 +24,13 @@ class PortMenu : public Ship::Menu {
     void AddMenuSettings();
     void AddMenuWindows();
     void AddMenuAssets();
+    void AddMenuRollback();
     void AddMenuAbout();
 
   private:
     bool mShowReextractMessage = false;
     bool mMenuElementsInitialized = false;
+    bool mRecordNetplayReplays = false;
 };
 
 } // namespace ssb64

@@ -6,6 +6,19 @@
 #ifdef PORT
 extern void port_log(const char *fmt, ...);
 extern void port_dump_backtrace(void);
+extern void port_watchdog_note_gc_context(
+    int phase,
+    const void *gobj,
+    unsigned int gobj_id,
+    unsigned int gobj_kind,
+    const void *func,
+    const void *proc,
+    unsigned int proc_kind,
+    unsigned int proc_priority);
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
+extern int rollback_crash_log_anim_info_enabled(void);
+extern int rollback_crash_log_weapon_info_enabled(void);
 #endif
 #include <sys/controller.h>
 
@@ -400,7 +413,7 @@ void ftMainParseMotionEvent(GObj *fighter_gobj, FTStruct *fp, FTMotionScript *ms
     case nFTMotionEventPlaySmashVoice:
         if (!(fp->is_muted))
         {
-            ftParamPlayVoice(fp, fp->attr->smash_sfx[syUtilsRandIntRange(ARRAY_COUNT(fp->attr->smash_sfx))]);
+            ftParamPlayVoice(fp, fp->attr->smash_sfx[syUtilsRandVisualIntRange(ARRAY_COUNT(fp->attr->smash_sfx))]);
 
             ftMotionEventAdvance(ms, FTMotionEventDefault);
         }
@@ -454,7 +467,71 @@ void ftMainParseMotionEvent(GObj *fighter_gobj, FTStruct *fp, FTMotionScript *ms
 
             ftMotionEventAdvance(ms, FTMotionEventMakeEffect4);
 
+#ifdef PORT
+            if (rollback_crash_log_effect_info_enabled())
+            {
+                port_log("SSB64 rollback: ft motion effect before make gobj=%p id=%u status=0x%x motion=%d opcode=%u effect_id=%d joint_id=%d flag=0x%x script_next=%p off=(%f,%f,%f) scatter=(%f,%f,%f) lr=%d scale=%d\n",
+                    fighter_gobj,
+                    fighter_gobj->id,
+                    fp->status_id,
+                    fp->motion_id,
+                    ev_kind,
+                    effect_id,
+                    joint_id,
+                    flag,
+                    ms->p_script,
+                    effect_offset.x,
+                    effect_offset.y,
+                    effect_offset.z,
+                    effect_scatter.x,
+                    effect_scatter.y,
+                    effect_scatter.z,
+                    fp->lr,
+                    (ev_kind == nFTMotionEventEffectItemHold) ? TRUE : FALSE);
+                rollback_crash_log_external("SSB64 rollback: ft motion effect before make gobj=%p id=%u status=0x%x motion=%d opcode=%u effect_id=%d joint_id=%d flag=0x%x script_next=%p off=(%f,%f,%f) scatter=(%f,%f,%f) lr=%d scale=%d\n",
+                    fighter_gobj,
+                    fighter_gobj->id,
+                    fp->status_id,
+                    fp->motion_id,
+                    ev_kind,
+                    effect_id,
+                    joint_id,
+                    flag,
+                    ms->p_script,
+                    effect_offset.x,
+                    effect_offset.y,
+                    effect_offset.z,
+                    effect_scatter.x,
+                    effect_scatter.y,
+                    effect_scatter.z,
+                    fp->lr,
+                    (ev_kind == nFTMotionEventEffectItemHold) ? TRUE : FALSE);
+            }
+            port_watchdog_note_gc_context(19, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftParamMakeEffect, ms->p_script, effect_id, joint_id);
+#endif
             ftParamMakeEffect(fighter_gobj, effect_id, joint_id, &effect_offset, &effect_scatter, fp->lr, (ev_kind == nFTMotionEventEffectItemHold) ? TRUE : FALSE, flag);
+#ifdef PORT
+            port_watchdog_note_gc_context(18, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, ms->p_script, NULL, ev_kind, 0);
+            if (rollback_crash_log_effect_info_enabled())
+            {
+                port_log("SSB64 rollback: ft motion effect after make gobj=%p id=%u status=0x%x motion=%d effect_id=%d joint_id=%d script_next=%p\n",
+                    fighter_gobj,
+                    fighter_gobj->id,
+                    fp->status_id,
+                    fp->motion_id,
+                    effect_id,
+                    joint_id,
+                    ms->p_script);
+                rollback_crash_log_external("SSB64 rollback: ft motion effect after make gobj=%p id=%u status=0x%x motion=%d effect_id=%d joint_id=%d script_next=%p\n",
+                    fighter_gobj,
+                    fighter_gobj->id,
+                    fp->status_id,
+                    fp->motion_id,
+                    effect_id,
+                    joint_id,
+                    ms->p_script);
+            }
+#endif
         }
         else ftMotionEventAdvance(ms, FTMotionEventMakeEffect);
         break;
@@ -809,12 +886,15 @@ void ftMainUpdateMotionEventsForward(GObj *fighter_gobj)
     s32 i;
 
     for (i = 0; i < ARRAY_COUNT(fp->motion_scripts[0]); i++)
-    {
-        FTMotionScript *ms = &fp->motion_scripts[0][i];
-        u32 ev_kind;
-
-        if (ms->p_script != NULL)
         {
+            FTMotionScript *ms = &fp->motion_scripts[0][i];
+            u32 ev_kind;
+#ifdef PORT
+            s32 watchdog = 0;
+#endif
+
+            if (ms->p_script != NULL)
+            {
             if (ms->script_wait != F32_MAX)
             {
                 ms->script_wait -= DObjGetStruct(fighter_gobj)->anim_speed;
@@ -840,6 +920,18 @@ void ftMainUpdateMotionEventsForward(GObj *fighter_gobj)
                         break;
                     }
                     ev_kind = ftMotionEventCast(ms, FTMotionEventDefault)->opcode;
+#ifdef PORT
+                    port_watchdog_note_gc_context(18, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, ms->p_script, NULL, ev_kind, i);
+                    if (++watchdog >= 256)
+                    {
+                        port_log("SSB64 rollback: ftMainUpdateMotionEventsForward watchdog gobj=%p script=%d opcode=%u wait=%f ptr=%p frame=%f speed=%f status=0x%x motion=%d\n",
+                            fighter_gobj, i, ev_kind, ms->script_wait, ms->p_script,
+                            fighter_gobj->anim_frame, DObjGetStruct(fighter_gobj)->anim_speed,
+                            fp->status_id, fp->motion_id);
+                        ms->p_script = NULL;
+                        break;
+                    }
+#endif
 
                     switch (ev_kind)
                     {
@@ -906,12 +998,15 @@ void ftMainUpdateMotionEventsForwardEffect(GObj *fighter_gobj)
     s32 i;
 
     for (i = 0; i < ARRAY_COUNT(fp->motion_scripts[1]); i++)
-    {
-        FTMotionScript *ms = &fp->motion_scripts[1][i];
-        u32 ev_kind;
-
-        if (ms->p_script != NULL)
         {
+            FTMotionScript *ms = &fp->motion_scripts[1][i];
+            u32 ev_kind;
+#ifdef PORT
+            s32 watchdog = 0;
+#endif
+
+            if (ms->p_script != NULL)
+            {
             if (ms->script_wait != F32_MAX)
             {
                 ms->script_wait -= DObjGetStruct(fighter_gobj)->anim_speed;
@@ -937,6 +1032,18 @@ void ftMainUpdateMotionEventsForwardEffect(GObj *fighter_gobj)
                         break;
                     }
                     ev_kind = ftMotionEventCast(ms, FTMotionEventDefault)->opcode;
+#ifdef PORT
+                    port_watchdog_note_gc_context(18, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, ms->p_script, NULL, ev_kind, i);
+                    if (++watchdog >= 256)
+                    {
+                        port_log("SSB64 rollback: ftMainUpdateMotionEventsForwardEffect watchdog gobj=%p script=%d opcode=%u wait=%f ptr=%p frame=%f speed=%f status=0x%x motion=%d\n",
+                            fighter_gobj, i, ev_kind, ms->script_wait, ms->p_script,
+                            fighter_gobj->anim_frame, DObjGetStruct(fighter_gobj)->anim_speed,
+                            fp->status_id, fp->motion_id);
+                        ms->p_script = NULL;
+                        break;
+                    }
+#endif
 
                     switch (ev_kind)
                     {
@@ -1838,6 +1945,9 @@ void ftMainProcPhysicsMap(GObj *fighter_gobj)
     Vec2f vel_damage_new;
     s32 i;
 
+#ifdef PORT
+    port_watchdog_note_gc_context(10, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftMainProcPhysicsMap, NULL, fp->status_id, fp->motion_id);
+#endif
     *coll_translate = *topn_translate;
 
     if (fp->hitlag_tics == 0)
@@ -1848,7 +1958,13 @@ void ftMainProcPhysicsMap(GObj *fighter_gobj)
         }
         if (fp->proc_physics != NULL)
         {
+#ifdef PORT
+            port_watchdog_note_gc_context(11, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)fp->proc_physics, NULL, fp->status_id, fp->motion_id);
+#endif
             fp->proc_physics(fighter_gobj);
+#ifdef PORT
+            port_watchdog_note_gc_context(10, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftMainProcPhysicsMap, NULL, fp->status_id, fp->motion_id);
+#endif
         }
         vel_damage_air = &fp->physics.vel_damage_air;
 
@@ -1889,7 +2005,13 @@ void ftMainProcPhysicsMap(GObj *fighter_gobj)
     }
     if (fp->proc_lagupdate != NULL)
     {
+#ifdef PORT
+        port_watchdog_note_gc_context(12, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)fp->proc_lagupdate, NULL, fp->status_id, fp->motion_id);
+#endif
         fp->proc_lagupdate(fighter_gobj);
+#ifdef PORT
+        port_watchdog_note_gc_context(10, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftMainProcPhysicsMap, NULL, fp->status_id, fp->motion_id);
+#endif
     }
     syVectorDiff3D(&fp->coll_data.pos_diff, topn_translate, coll_translate);
 
@@ -1921,7 +2043,13 @@ void ftMainProcPhysicsMap(GObj *fighter_gobj)
         fp->coll_data.mask_stat = 0;
         fp->coll_data.mask_unk = 0;
 
+#ifdef PORT
+        port_watchdog_note_gc_context(13, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)fp->proc_map, NULL, fp->status_id, fp->motion_id);
+#endif
         fp->proc_map(fighter_gobj);
+#ifdef PORT
+        port_watchdog_note_gc_context(10, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftMainProcPhysicsMap, NULL, fp->status_id, fp->motion_id);
+#endif
 
         if (fp->fkind == nFTKindKirby)
         {
@@ -1930,23 +2058,44 @@ void ftMainProcPhysicsMap(GObj *fighter_gobj)
     }
     if (fp->proc_slope != NULL)
     {
+#ifdef PORT
+        port_watchdog_note_gc_context(14, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)fp->proc_slope, NULL, fp->status_id, fp->motion_id);
+#endif
         fp->proc_slope(fighter_gobj);
+#ifdef PORT
+        port_watchdog_note_gc_context(10, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftMainProcPhysicsMap, NULL, fp->status_id, fp->motion_id);
+#endif
     }
     ftParamsUpdateFighterPartsTransformAll(fp->joints[nFTPartsJointTopN]);
 
     if (fp->hitlag_tics == 0)
     {
+#ifdef PORT
+        port_watchdog_note_gc_context(15, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftMainUpdateMotionEventsForwardEffect, NULL, fp->status_id, fp->motion_id);
+#endif
         ftMainUpdateMotionEventsForwardEffect(fighter_gobj);
+#ifdef PORT
+        port_watchdog_note_gc_context(10, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftMainProcPhysicsMap, NULL, fp->status_id, fp->motion_id);
+#endif
     }
     if (fp->hitlag_tics == 0)
     {
         if (fp->proc_accessory != NULL)
         {
+#ifdef PORT
+            port_watchdog_note_gc_context(16, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)fp->proc_accessory, NULL, fp->status_id, fp->motion_id);
+#endif
             fp->proc_accessory(fighter_gobj);
+#ifdef PORT
+            port_watchdog_note_gc_context(10, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftMainProcPhysicsMap, NULL, fp->status_id, fp->motion_id);
+#endif
         }
     }
     fp->is_events_forward = FALSE;
 
+#ifdef PORT
+    port_watchdog_note_gc_context(17, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, NULL, NULL, fp->status_id, fp->motion_id);
+#endif
     for (i = 0; i < ARRAY_COUNT(fp->attack_colls); i++)
     {
         FTAttackColl *attack_coll = &fp->attack_colls[i];
@@ -3325,14 +3474,60 @@ void ftMainSearchHitWeapon(GObj *fighter_gobj)
     Vec3f vec;
     FTDamageColl *damage_coll;
     FTAttackColl *ft_attack_coll;
+    GObj *next_weapon_gobj;
+    u32 weapon_visited;
     s32 unused1;
 
     fp = ftGetStruct(fighter_gobj);
     weapon_gobj = gGCCommonLinks[nGCCommonLinkIDWeapon];
+    weapon_visited = 0;
 
     while (weapon_gobj != NULL)
     {
+        if (weapon_visited++ >= 4096)
+        {
+#ifdef PORT
+            if (rollback_crash_log_weapon_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64 rollback hit-search: broke weapon walk after cap fighter=%p head=%p current=%p\n",
+                    (void*)fighter_gobj,
+                    (void*)gGCCommonLinks[nGCCommonLinkIDWeapon],
+                    (void*)weapon_gobj);
+            }
+#endif
+            break;
+        }
+
+        next_weapon_gobj = weapon_gobj->link_next;
         wp = wpGetStruct(weapon_gobj);
+        if ((weapon_gobj->id != nGCCommonKindWeapon) ||
+            (weapon_gobj->link_id != nGCCommonLinkIDWeapon) ||
+            (weapon_gobj->obj_kind != nGCCommonAppendDObj) ||
+            (weapon_gobj->obj == NULL) ||
+            (wp == NULL))
+        {
+#ifdef PORT
+            if (rollback_crash_log_weapon_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64 rollback hit-search: skipped invalid weapon gobj=%p id=%u link=%u kind=%u obj=%p wp=%p next=%p prev=%p fighter=%p\n",
+                    (void*)weapon_gobj,
+                    weapon_gobj->id,
+                    (unsigned)weapon_gobj->link_id,
+                    (unsigned)weapon_gobj->obj_kind,
+                    (void*)weapon_gobj->obj,
+                    (void*)wp,
+                    (void*)weapon_gobj->link_next,
+                    (void*)weapon_gobj->link_prev,
+                    (void*)fighter_gobj);
+            }
+#endif
+            if (next_weapon_gobj == weapon_gobj)
+            {
+                break;
+            }
+            weapon_gobj = next_weapon_gobj;
+            continue;
+        }
         wp_attack_coll = &wp->attack_coll;
 
         if ((fighter_gobj != wp->owner_gobj) && ((gSCManagerBattleState->is_team_battle != TRUE) || (gSCManagerBattleState->is_team_attack != FALSE) || (fp->team != wp->team)) && (wp_attack_coll->attack_state != nGMAttackStateOff))
@@ -3504,7 +3699,22 @@ void ftMainSearchHitWeapon(GObj *fighter_gobj)
             }
         }
     next_gobj:
-        weapon_gobj = weapon_gobj->link_next;
+        if (next_weapon_gobj == weapon_gobj)
+        {
+#ifdef PORT
+            if (rollback_crash_log_weapon_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64 rollback hit-search: broke weapon self-loop gobj=%p id=%u link=%u wp=%p fighter=%p\n",
+                    (void*)weapon_gobj,
+                    weapon_gobj->id,
+                    (unsigned)weapon_gobj->link_id,
+                    (void*)wp,
+                    (void*)fighter_gobj);
+            }
+#endif
+            break;
+        }
+        weapon_gobj = next_weapon_gobj;
     }
 }
 
@@ -4539,6 +4749,7 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
     DObj *transn_parent;                // Parent of TrasnN_Joint
     DObj *transn_child;                 // Child of TransN_Joint
     s32 i;
+    s32 status_id_prev;
 
     status_struct = NULL;
     opening_struct = NULL;
@@ -4554,6 +4765,40 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
             fp->proc_accessory(fighter_gobj);
         }
     }
+    status_id_prev = fp->status_id;
+#ifdef PORT
+    if (status_id_prev == nFTCommonStatusLandingAirNull)
+    {
+        DObj *root = ((fighter_gobj->obj_kind == nGCCommonAppendDObj) && (fighter_gobj->obj != NULL)) ? DObjGetStruct(fighter_gobj) : NULL;
+        DObj *topn = fp->joints[nFTPartsJointTopN];
+        DObj *transn = fp->joints[nFTPartsJointTransN];
+
+        port_log(
+            "SSB64 rollback debug: ftMainSetStatus from LandingAirNull player=%d new_status=%d frame_begin=%.3f anim_speed=%.3f flags=0x%08x prev_tics=%u g_anim=%.3f "
+            "root=%p %.3f/%.3f/%.3f topn=%p %.3f/%.3f/%.3f transn=%p %.3f/%.3f/%.3f stick=%d,%d\n",
+            fp->player,
+            status_id,
+            frame_begin,
+            anim_speed,
+            flags,
+            fp->status_total_tics,
+            fighter_gobj->anim_frame,
+            root,
+            (root != NULL) ? root->anim_wait : 0.0F,
+            (root != NULL) ? root->anim_speed : 0.0F,
+            (root != NULL) ? root->anim_frame : 0.0F,
+            topn,
+            (topn != NULL) ? topn->anim_wait : 0.0F,
+            (topn != NULL) ? topn->anim_speed : 0.0F,
+            (topn != NULL) ? topn->anim_frame : 0.0F,
+            transn,
+            (transn != NULL) ? transn->anim_wait : 0.0F,
+            (transn != NULL) ? transn->anim_speed : 0.0F,
+            (transn != NULL) ? transn->anim_frame : 0.0F,
+            fp->input.pl.stick_range.x,
+            fp->input.pl.stick_range.y);
+    }
+#endif
     fp->status_id = status_id;
 
     if (fp->detail_curr != fp->detail_base)
@@ -4776,8 +5021,11 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
         }
         else fp->figatree = NULL;
 #ifdef PORT
-        port_log("SSB64: ftMainSetStatus - status=0x%x motion=%d figatree=%p anim_flags=0x%08x\n",
-            status_id, motion_id, fp->figatree, motion_desc->anim_desc.word);
+        if (rollback_crash_log_anim_info_enabled() != 0)
+        {
+            rollback_crash_log_external("SSB64: ftMainSetStatus - status=0x%x motion=%d figatree=%p anim_flags=0x%08x\n",
+                status_id, motion_id, fp->figatree, motion_desc->anim_desc.word);
+        }
 #endif
         
         if (fp->figatree != NULL)
@@ -4857,11 +5105,17 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
                 joint->flags = DOBJ_FLAG_NONE;
             }
 #ifdef PORT
-            port_log("SSB64: ftMainSetStatus - before figatree attach status=0x%x motion=%d\n", status_id, motion_id);
+            if (rollback_crash_log_anim_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64: ftMainSetStatus - before figatree attach status=0x%x motion=%d\n", status_id, motion_id);
+            }
 #endif
             lbCommonAddFighterPartsFigatree(fp->joints[nFTPartsJointTopN]->child, fp->figatree, frame_begin);
 #ifdef PORT
-            port_log("SSB64: ftMainSetStatus - after figatree attach status=0x%x motion=%d\n", status_id, motion_id);
+            if (rollback_crash_log_anim_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64: ftMainSetStatus - after figatree attach status=0x%x motion=%d\n", status_id, motion_id);
+            }
 #endif
 
             if (anim_speed != DObjGetStruct(fighter_gobj)->anim_speed)
@@ -4966,19 +5220,28 @@ void ftMainSetStatus(GObj *fighter_gobj, s32 status_id, f32 frame_begin, f32 ani
         if (frame_begin != 0.0F)
         {
 #ifdef PORT
-            port_log("SSB64: ftMainSetStatus - before play forward events status=0x%x motion=%d frame_begin=%f\n",
-                status_id, motion_id, frame_begin);
+            if (rollback_crash_log_anim_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64: ftMainSetStatus - before play forward events status=0x%x motion=%d frame_begin=%f\n",
+                    status_id, motion_id, frame_begin);
+            }
 #endif
             ftMainPlayAnimEventsForward(fighter_gobj);
         }
         else
         {
 #ifdef PORT
-            port_log("SSB64: ftMainSetStatus - before play all events status=0x%x motion=%d\n", status_id, motion_id);
+            if (rollback_crash_log_anim_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64: ftMainSetStatus - before play all events status=0x%x motion=%d\n", status_id, motion_id);
+            }
 #endif
             ftMainPlayAnimEventsAll(fighter_gobj);
 #ifdef PORT
-            port_log("SSB64: ftMainSetStatus - after play all events status=0x%x motion=%d\n", status_id, motion_id);
+            if (rollback_crash_log_anim_info_enabled() != 0)
+            {
+                rollback_crash_log_external("SSB64: ftMainSetStatus - after play all events status=0x%x motion=%d\n", status_id, motion_id);
+            }
 #endif
             ftMainRunUpdateColAnim(fighter_gobj);
         }

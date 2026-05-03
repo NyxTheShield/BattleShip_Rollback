@@ -6,6 +6,23 @@
 #include <sys/objanim.h>
 #include <sys/audio.h>
 extern void func_80026738_27338(void *arg0);
+#ifdef PORT
+extern void port_log(const char *fmt, ...);
+extern void port_watchdog_note_gc_context(
+    int phase,
+    const void *gobj,
+    unsigned int gobj_id,
+    unsigned int gobj_kind,
+    const void *func,
+    const void *proc,
+    unsigned int proc_kind,
+    unsigned int proc_priority);
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
+extern int rollback_crash_log_anim_info_enabled(void);
+extern int rollback_crash_log_effect_info_enabled(void);
+extern int rollback_effect_gobjs_disabled(void);
+#endif
 
 extern alSoundEffect* func_800269C0_275C0(u16);
 
@@ -390,9 +407,13 @@ void ftParamUpdateAnimKeys(GObj *fighter_gobj)
     DObj **p_joint = &fp->joints[nFTPartsJointTopN];
     DObj *joint;
     MObj *mobj;
+    MObj *next_mobj;
     FTParts *parts;
     f32 anim_wait_bak;
     s32 i;
+#ifdef PORT
+    s32 mobj_watchdog;
+#endif
 
     if (fp->motion_id != -2)
     {
@@ -415,13 +436,29 @@ void ftParamUpdateAnimKeys(GObj *fighter_gobj)
                     lbCommonPlayTranslateScaledDObjAnim(joint, translate_scales);
 
                     mobj = joint->mobj;
+#ifdef PORT
+                    mobj_watchdog = 0;
+#endif
 
                     while (mobj != NULL)
                     {
+                        next_mobj = mobj->next;
                         gcParseMObjMatAnimJoint(mobj);
                         gcPlayMObjMatAnim(mobj);
 
-                        mobj = mobj->next;
+#ifdef PORT
+                        if ((next_mobj == mobj) || (++mobj_watchdog >= 64))
+                        {
+                            if (rollback_crash_log_anim_info_enabled() != 0)
+                            {
+                                rollback_crash_log_external("SSB64 rollback: ftParamUpdateAnimKeys clipped mobj chain gobj=%p joint=%p mobj=%p next=%p status=0x%x motion=%d\n",
+                                    fighter_gobj, joint, mobj, next_mobj, fp->status_id, fp->motion_id);
+                            }
+                            mobj->next = NULL;
+                            break;
+                        }
+#endif
+                        mobj = next_mobj;
                     }
                 }
             }
@@ -442,12 +479,28 @@ void ftParamUpdateAnimKeys(GObj *fighter_gobj)
 
                 mobj = joint->mobj;
 
+#ifdef PORT
+                mobj_watchdog = 0;
+#endif
                 while (mobj != NULL)
                 {
+                    next_mobj = mobj->next;
                     gcParseMObjMatAnimJoint(mobj);
                     gcPlayMObjMatAnim(mobj);
 
-                    mobj = mobj->next;
+#ifdef PORT
+                    if ((next_mobj == mobj) || (++mobj_watchdog >= 64))
+                    {
+                        if (rollback_crash_log_anim_info_enabled() != 0)
+                        {
+                            rollback_crash_log_external("SSB64 rollback: ftParamUpdateAnimKeys clipped mobj chain gobj=%p joint=%p mobj=%p next=%p status=0x%x motion=%d joint_index=%d\n",
+                                fighter_gobj, joint, mobj, next_mobj, fp->status_id, fp->motion_id, i);
+                        }
+                        mobj->next = NULL;
+                        break;
+                    }
+#endif
+                    mobj = next_mobj;
                 }
             }
         }
@@ -1903,6 +1956,12 @@ void ftParamGetEffectJointPosition(FTStruct *fp, Vec3f *pos)
 // 0x800EABDC
 void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *effect_pos, Vec3f *effect_scatter, s32 lr, sb32 is_scale_pos, u32 arg7)
 {
+#ifdef PORT
+    if (rollback_effect_gobjs_disabled() != 0)
+    {
+        return NULL;
+    }
+#endif
     FTStruct *fp = ftGetStruct(fighter_gobj);
     Vec3f pos;
     Vec3f effect_pos_mod;
@@ -1911,6 +1970,39 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
     LBParticle *pc;
 
     effect = NULL;
+
+#ifdef PORT
+    if (rollback_crash_log_effect_info_enabled())
+    {
+        port_log("SSB64 rollback: ftParamMakeEffect enter fighter=%p id=%u status=0x%x motion=%d fkind=%d effect_id=%d joint_id=%d lr=%d scale_pos=%d arg7=0x%x effect_pos=%p scatter=%p\n",
+            fighter_gobj,
+            fighter_gobj->id,
+            fp->status_id,
+            fp->motion_id,
+            fp->fkind,
+            effect_id,
+            joint_id,
+            lr,
+            is_scale_pos,
+            arg7,
+            effect_pos,
+            effect_scatter);
+        rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect enter fighter=%p id=%u status=0x%x motion=%d fkind=%d effect_id=%d joint_id=%d lr=%d scale_pos=%d arg7=0x%x effect_pos=%p scatter=%p\n",
+            fighter_gobj,
+            fighter_gobj->id,
+            fp->status_id,
+            fp->motion_id,
+            fp->fkind,
+            effect_id,
+            joint_id,
+            lr,
+            is_scale_pos,
+            arg7,
+            effect_pos,
+            effect_scatter);
+    }
+    port_watchdog_note_gc_context(19, fighter_gobj, fighter_gobj->id, fighter_gobj->obj_kind, (const void*)ftParamMakeEffect, NULL, effect_id, joint_id);
+#endif
 
     switch (effect_id)
     {
@@ -1973,15 +2065,15 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         {
             if (effect_scatter->x != 0)
             {
-                pos.x += (syUtilsRandFloat() - 0.5F) * (effect_scatter->x * 2.0F);
+                pos.x += (syUtilsRandVisualFloat() - 0.5F) * (effect_scatter->x * 2.0F);
             }
             if (effect_scatter->y != 0)
             {
-                pos.y += (syUtilsRandFloat() - 0.5F) * (effect_scatter->y * 2.0F);
+                pos.y += (syUtilsRandVisualFloat() - 0.5F) * (effect_scatter->y * 2.0F);
             }
             if (effect_scatter->z != 0)
             {
-                pos.z += (syUtilsRandFloat() - 0.5F) * (effect_scatter->z * 2.0F);
+                pos.z += (syUtilsRandVisualFloat() - 0.5F) * (effect_scatter->z * 2.0F);
             }
         }
         if (is_scale_pos != FALSE)
@@ -1994,6 +2086,27 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         }
         gmCollisionGetFighterPartsWorldPosition(fp->joints[joint_id], &pos);
     }
+#ifdef PORT
+    if (rollback_crash_log_effect_info_enabled())
+    {
+        port_log("SSB64 rollback: ftParamMakeEffect dispatch effect_id=%d joint_id=%d pos=(%f,%f,%f) fp=%p joint=%p\n",
+            effect_id,
+            joint_id,
+            pos.x,
+            pos.y,
+            pos.z,
+            fp,
+            ((joint_id >= 0) ? fp->joints[joint_id] : NULL));
+        rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect dispatch effect_id=%d joint_id=%d pos=(%f,%f,%f) fp=%p joint=%p\n",
+            effect_id,
+            joint_id,
+            pos.x,
+            pos.y,
+            pos.z,
+            fp,
+            ((joint_id >= 0) ? fp->joints[joint_id] : NULL));
+    }
+#endif
     switch (effect_id)
     {
     case nEFKindDamageNormal:
@@ -2046,8 +2159,8 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         break;
 
     case nEFKindDustExpandLarge:
-        pos.x += ((syUtilsRandFloat() * 160.0F) - 80.0F);
-        pos.y += ((syUtilsRandFloat() * 160.0F) - 80.0F);
+        pos.x += ((syUtilsRandVisualFloat() * 160.0F) - 80.0F);
+        pos.y += ((syUtilsRandVisualFloat() * 160.0F) - 80.0F);
 
         effect = efManagerDustExpandLargeMakeEffect(&pos);
         break;
@@ -2213,6 +2326,21 @@ void* ftParamMakeEffect(GObj *fighter_gobj, s32 effect_id, s32 joint_id, Vec3f *
         efManagerFireSparkMakeEffect(fighter_gobj);
         break;
     }
+#ifdef PORT
+    if (rollback_crash_log_effect_info_enabled())
+    {
+        port_log("SSB64 rollback: ftParamMakeEffect exit fighter=%p id=%u effect_id=%d result=%p\n",
+            fighter_gobj,
+            fighter_gobj->id,
+            effect_id,
+            effect);
+        rollback_crash_log_external("SSB64 rollback: ftParamMakeEffect exit fighter=%p id=%u effect_id=%d result=%p\n",
+            fighter_gobj,
+            fighter_gobj->id,
+            effect_id,
+            effect);
+    }
+#endif
     return effect;
 }
 

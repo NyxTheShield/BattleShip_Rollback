@@ -6,6 +6,8 @@
 #include <config.h>
 extern void *func_800269C0_275C0(u16 id);
 extern void portFixupStructU16(void *base, unsigned int byte_offset, unsigned int num_words);
+extern int rollback_crash_log_is_active(void);
+extern void rollback_crash_log_external(const char* fmt, ...);
 #endif
 
 // // // // // // // // // // // //
@@ -16,6 +18,67 @@ extern void portFixupStructU16(void *base, unsigned int byte_offset, unsigned in
 
 // WARNING: Intentionally erroneous declaration. Missing two u16 arguments after f32. HAL's mistake, not mine.
 extern void itMainSetFighterRelease(GObj*, Vec3f*, f32);
+
+#ifdef PORT
+static void itLinkBombRollbackLog(const char *tag, GObj *item_gobj)
+{
+	ITStruct *ip;
+	DObj *dobj;
+	DObj *child_dobj;
+
+	if ((rollback_crash_log_is_active() == 0) || (item_gobj == NULL))
+	{
+		return;
+	}
+	ip = itGetStruct(item_gobj);
+	dobj = (item_gobj->obj_kind == nGCCommonAppendDObj) ? DObjGetStruct(item_gobj) : NULL;
+	child_dobj = (dobj != NULL) ? dobj->child : NULL;
+
+	rollback_crash_log_external(
+		"LB tag=%s g=%p ip=%p own=%p lk=%u nx=%p pv=%p obj=%p d=%p ch=%p cpg=%p cpar=%p sib=%p par=%p lf=%d multi=%u ev=%u hold=%u all=%u dq=%d hl=%u lr=%d atk=%d dmg=%d sz=%d ang=%d reh=%u hs=%d p=%.1f,%.1f,%.1f v=%.1f,%.1f,%.1f sc=%.2f/%.2f si=%u sid=%u dw=%u\n",
+		tag,
+		(void*)item_gobj,
+		(void*)ip,
+		(ip != NULL) ? (void*)ip->owner_gobj : NULL,
+		(item_gobj != NULL) ? (unsigned)item_gobj->link_id : 0,
+		(item_gobj != NULL) ? (void*)item_gobj->link_next : NULL,
+		(item_gobj != NULL) ? (void*)item_gobj->link_prev : NULL,
+		(item_gobj != NULL) ? item_gobj->obj : NULL,
+		(void*)dobj,
+		(void*)child_dobj,
+		(child_dobj != NULL) ? (void*)child_dobj->parent_gobj : NULL,
+		(child_dobj != NULL) ? (void*)child_dobj->parent : NULL,
+		(dobj != NULL) ? (void*)dobj->sib_next : NULL,
+		(dobj != NULL) ? (void*)dobj->parent : NULL,
+		(ip != NULL) ? ip->lifetime : -1,
+		(ip != NULL) ? (unsigned)ip->multi : 0,
+		(ip != NULL) ? (unsigned)ip->event_id : 0,
+		(ip != NULL) ? (unsigned)ip->is_hold : 0,
+		(ip != NULL) ? (unsigned)ip->is_damage_all : 0,
+		(ip != NULL) ? ip->damage_queue : 0,
+		(ip != NULL) ? (unsigned)ip->hitlag_tics : 0,
+		(ip != NULL) ? ip->lr : 0,
+		(ip != NULL) ? ip->attack_coll.attack_state : 0,
+		(ip != NULL) ? ip->attack_coll.damage : 0,
+		(ip != NULL) ? ip->attack_coll.size : 0,
+		(ip != NULL) ? ip->attack_coll.angle : 0,
+		(ip != NULL) ? (unsigned)ip->attack_coll.can_rehit_item : 0,
+		(ip != NULL) ? ip->damage_coll.hitstatus : 0,
+		(dobj != NULL) ? dobj->translate.vec.f.x : 0.0F,
+		(dobj != NULL) ? dobj->translate.vec.f.y : 0.0F,
+		(dobj != NULL) ? dobj->translate.vec.f.z : 0.0F,
+		(ip != NULL) ? ip->physics.vel_air.x : 0.0F,
+		(ip != NULL) ? ip->physics.vel_air.y : 0.0F,
+		(ip != NULL) ? ip->physics.vel_air.z : 0.0F,
+		(dobj != NULL) ? dobj->scale.vec.f.x : 0.0F,
+		(child_dobj != NULL) ? child_dobj->scale.vec.f.x : 0.0F,
+		(ip != NULL) ? (unsigned)ip->item_vars.linkbomb.scale_int : 0,
+		(ip != NULL) ? (unsigned)ip->item_vars.linkbomb.scale_id : 0,
+		(ip != NULL) ? (unsigned)ip->item_vars.linkbomb.drop_update_wait : 0);
+}
+#else
+#define itLinkBombRollbackLog(tag, item_gobj) ((void)0)
+#endif
 
 // // // // // // // // // // // //
 //                               //
@@ -183,6 +246,7 @@ void itLinkBombExplodeMakeEffectGotoSetStatus(GObj *item_gobj)
 	ITStruct *ip = itGetStruct(item_gobj);
 	LBParticle *pc;
 
+	itLinkBombRollbackLog("explode-effect-pre", item_gobj);
 	itLinkBombCommonSetHitStatusNone(item_gobj);
 
 	pc = efManagerSparkleWhiteMultiExplodeMakeEffect(&dobj->translate.vec.f);
@@ -201,6 +265,7 @@ void itLinkBombExplodeMakeEffectGotoSetStatus(GObj *item_gobj)
 
 	itMainRefreshAttackColl(item_gobj);
 	itLinkBombExplodeSetStatus(item_gobj);
+	itLinkBombRollbackLog("explode-effect-post", item_gobj);
 }
 
 // 0x80185B18 - Called only by unused function
@@ -222,6 +287,7 @@ sb32 itLinkBombCommonProcDamage(GObj *item_gobj)
 {
 	ITStruct *ip = itGetStruct(item_gobj);
 
+	itLinkBombRollbackLog("damage-pre", item_gobj);
 	if (ip->damage_queue >= ITLINKBOMB_HEALTH)
 		itLinkBombExplodeInitVars(item_gobj);
 	else
@@ -231,6 +297,7 @@ sb32 itLinkBombCommonProcDamage(GObj *item_gobj)
 		ip->physics.vel_air.x = -ip->damage_lr  *ITLINKBOMB_DAMAGE_RECOIL_VEL_X;
 		ip->physics.vel_air.y = -ip->damage_lr  *ITLINKBOMB_DAMAGE_RECOIL_VEL_Y;
 	}
+	itLinkBombRollbackLog("damage-post", item_gobj);
 	return FALSE;
 }
 
@@ -239,6 +306,7 @@ sb32 itLinkBombThrownProcHit(GObj *item_gobj)
 {
 	ITStruct *ip = itGetStruct(item_gobj);
 
+	itLinkBombRollbackLog("hit-pre", item_gobj);
 	if 
 	(
 		(ABSF(ip->physics.vel_air.x) > ITLINKBOMB_EXPLODE_THRESHOLD_VEL_X) || 
@@ -256,6 +324,7 @@ sb32 itLinkBombThrownProcHit(GObj *item_gobj)
 
 		itLinkBombFallSetStatus(item_gobj);
 	}
+	itLinkBombRollbackLog("hit-post", item_gobj);
 	return FALSE;
 }
 
@@ -356,6 +425,7 @@ void itLinkBombWaitSetStatus(GObj *item_gobj)
 {
 	ITStruct *ip = itGetStruct(item_gobj);
 
+	itLinkBombRollbackLog("status-wait-pre", item_gobj);
 	ip->attack_coll.attack_state = nGMAttackStateOff;
 
 	ip->is_allow_pickup = TRUE;
@@ -367,6 +437,7 @@ void itLinkBombWaitSetStatus(GObj *item_gobj)
 	itMapSetGround(ip);
 	itLinkBombCommonSetHitStatusNormal(item_gobj);
 	itMainSetStatus(item_gobj, dItLinkBombStatusDescs, nITLinkBombStatusWait);
+	itLinkBombRollbackLog("status-wait-post", item_gobj);
 }
 
 // 0x80185FD8
@@ -374,11 +445,13 @@ void itLinkBombFallSetStatus(GObj *item_gobj)
 {
 	ITStruct *ip = itGetStruct(item_gobj);
 
+	itLinkBombRollbackLog("status-fall-pre", item_gobj);
 	ip->is_allow_pickup = FALSE;
 
 	itMapSetAir(ip);
 	itLinkBombCommonSetHitStatusNormal(item_gobj);
 	itMainSetStatus(item_gobj, dItLinkBombStatusDescs, nITLinkBombStatusFall);
+	itLinkBombRollbackLog("status-fall-post", item_gobj);
 }
 
 // 0x80186024
@@ -428,8 +501,10 @@ sb32 itLinkBombHoldProcUpdate(GObj *item_gobj)
 // 0x8018611C
 void itLinkBombHoldSetStatus(GObj *item_gobj)
 {
+	itLinkBombRollbackLog("status-hold-pre", item_gobj);
 	itLinkBombCommonSetHitStatusNone(item_gobj);
 	itMainSetStatus(item_gobj, dItLinkBombStatusDescs, nITLinkBombStatusHold);
+	itLinkBombRollbackLog("status-hold-post", item_gobj);
 }
 
 // 0x80186150
@@ -454,11 +529,13 @@ void itLinkBombThrownSetStatus(GObj *item_gobj)
 {
 	ITStruct *ip = itGetStruct(item_gobj);
 
+	itLinkBombRollbackLog("status-thrown-pre", item_gobj);
 	itLinkBombCommonSetHitStatusNormal(item_gobj);
 
 	ip->is_damage_all = TRUE;
 
 	itMainSetStatus(item_gobj, dItLinkBombStatusDescs, nITLinkBombStatusThrown);
+	itLinkBombRollbackLog("status-thrown-post", item_gobj);
 }
 
 // 0x80186270
@@ -504,6 +581,7 @@ void itLinkBombDroppedSetStatus(GObj *item_gobj)
 {
 	ITStruct *ip = itGetStruct(item_gobj);
 
+	itLinkBombRollbackLog("status-dropped-pre", item_gobj);
 	itLinkBombCommonSetHitStatusNormal(item_gobj);
 
 	ip->item_vars.linkbomb.drop_update_wait = 10;
@@ -511,17 +589,20 @@ void itLinkBombDroppedSetStatus(GObj *item_gobj)
 	ip->is_damage_all = TRUE;
 
 	itMainSetStatus(item_gobj, dItLinkBombStatusDescs, nITLinkBombStatusDropped);
+	itLinkBombRollbackLog("status-dropped-post", item_gobj);
 }
 
 void itLinkBombExplodeInitVars(GObj *item_gobj)
 {
 	ITStruct *ip = itGetStruct(item_gobj);
 
+	itLinkBombRollbackLog("explode-init-pre", item_gobj);
 	ip->physics.vel_air.x = ip->physics.vel_air.y = ip->physics.vel_air.z = 0.0F;
 
 	itMainClearOwnerStats(item_gobj);
 	itLinkBombExplodeMakeEffectGotoSetStatus(item_gobj);
 	func_800269C0_275C0(nSYAudioFGMExplodeL);
+	itLinkBombRollbackLog("explode-init-post", item_gobj);
 }
 
 // 0x801863AC
@@ -605,8 +686,10 @@ sb32 itLinkBombExplodeProcUpdate(GObj *item_gobj)
 // 0x8018656C
 void itLinkBombExplodeSetStatus(GObj *item_gobj)
 {
+	itLinkBombRollbackLog("status-explode-pre", item_gobj);
 	itLinkBombExplodeInitAttackColl(item_gobj);
 	itMainSetStatus(item_gobj, dItLinkBombStatusDescs, nITLinkBombStatusExplode);
+	itLinkBombRollbackLog("status-explode-post", item_gobj);
 }
 
 // 0x801865A0
@@ -636,6 +719,7 @@ GObj *itLinkBombMakeItem(GObj *fighter_gobj, Vec3f *pos, Vec3f *vel)
 		ip->physics.vel_air.x = ip->physics.vel_air.y = ip->physics.vel_air.z = 0.0F;
 
 		itMainSetFighterHold(item_gobj, fighter_gobj);
+		itLinkBombRollbackLog("make", item_gobj);
 	}
 	return item_gobj;
 }

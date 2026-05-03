@@ -4,7 +4,7 @@
  * port_log.h — Unified crash-safe logging for the SSB64 PC port.
  *
  * All port logging goes through port_log(). Output is written to a single
- * file (ssb64.log) with immediate fflush after every write, so nothing is
+ * file (debug.log) with immediate fflush after every write, so nothing is
  * lost on crash. Call port_log_init() once at the very start of main(),
  * before any LUS initialization (which redirects stderr).
  */

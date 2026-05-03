@@ -4,6 +4,13 @@
 #include <ef/efdef.h>
 
 extern u16 gSYSinTable[0x800];
+#ifdef PORT
+extern void port_log(const char *fmt, ...);
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_particle_info_enabled(void);
+extern int rollback_particles_disabled(void);
+#define syUtilsRandFloat syUtilsRandVisualFloat
+#endif
 
 // // // // // // // // // // // //
 //                               //
@@ -32,6 +39,11 @@ u8 dLBParticleCurrentTransformID = 123;
 // 0x800D6350
 LBParticle *sLBParticleStructsAllocFree;
 
+#ifdef PORT
+LBParticle *gPortRollbackLBParticleStructsAllocBuf[256];
+u32 gPortRollbackLBParticleStructsAllocCount;
+#endif
+
 // 0x800D6354
 s32 sLBParticlePad0x800D6354;
 
@@ -40,6 +52,11 @@ LBParticle *sLBParticleStructsAllocLinks[16];
 
 // 0x800D6398
 LBGenerator *sLBParticleGeneratorsAllocFree;
+
+#ifdef PORT
+LBGenerator *gPortRollbackLBParticleGeneratorsAllocBuf[64];
+u32 gPortRollbackLBParticleGeneratorsAllocCount;
+#endif
 
 // 0x800D639C
 LBGenerator *sLBParticleGeneratorsQueued;
@@ -94,6 +111,11 @@ u16 D_ovl0_800D6452;
 // 0x800D6454
 LBTransform *sLBParticleTransformsAllocFree;
 
+#ifdef PORT
+LBTransform *gPortRollbackLBParticleTransformsAllocBuf[256];
+u32 gPortRollbackLBParticleTransformsAllocCount;
+#endif
+
 // 0x800D6458
 LBGenerator *sLBParticleGeneratorsLastProcessed;
 
@@ -110,6 +132,9 @@ s32 lbParticleAllocTransforms(s32 num, size_t size)
 	s32 i;
 
 	sLBParticleTransformsAllocFree = NULL;
+#ifdef PORT
+    gPortRollbackLBParticleTransformsAllocCount = 0;
+#endif
 	
 	for (i = 0; i < num; i++)
 	{
@@ -119,6 +144,12 @@ s32 lbParticleAllocTransforms(s32 num, size_t size)
 		{
 			return i;
 		}
+#ifdef PORT
+        if (gPortRollbackLBParticleTransformsAllocCount < ARRAY_COUNT(gPortRollbackLBParticleTransformsAllocBuf))
+        {
+            gPortRollbackLBParticleTransformsAllocBuf[gPortRollbackLBParticleTransformsAllocCount++] = xf;
+        }
+#endif
 		xf->next = sLBParticleTransformsAllocFree;
 		sLBParticleTransformsAllocFree = xf;
 	}
@@ -276,6 +307,9 @@ GObj* lbParticleAllocStructs(s32 num)
 	LBParticle *pc;
 
 	sLBParticleStructsAllocFree = NULL;
+#ifdef PORT
+    gPortRollbackLBParticleStructsAllocCount = 0;
+#endif
 
 	for (i = 0; i < ARRAY_COUNT(sLBParticleStructsAllocLinks); i++)
 	{
@@ -289,6 +323,12 @@ GObj* lbParticleAllocStructs(s32 num)
 		{
 			return NULL;
 		}
+#ifdef PORT
+        if (gPortRollbackLBParticleStructsAllocCount < ARRAY_COUNT(gPortRollbackLBParticleStructsAllocBuf))
+        {
+            gPortRollbackLBParticleStructsAllocBuf[gPortRollbackLBParticleStructsAllocCount++] = pc;
+        }
+#endif
 		pc->next = sLBParticleStructsAllocFree;
 		sLBParticleStructsAllocFree = pc;
 	}
@@ -556,6 +596,12 @@ LBParticle* lbParticleMakePosVel(s32 bank_id, s32 script_id, f32 pos_x, f32 pos_
 // 0x800CE9E8
 LBParticle* lbParticleMakeScriptID(s32 bank_id, s32 script_id)
 {
+#ifdef PORT
+	if (rollback_particles_disabled() != 0)
+	{
+		return NULL;
+	}
+#endif
 	return lbParticleMakeChildScriptID(NULL, bank_id, script_id);
 }
 
@@ -635,6 +681,72 @@ void lbParticleEjectStructAll(void)
 		}
 	}
 }
+
+#ifdef PORT
+void lbParticleResetAllForRollback(void)
+{
+	s32 i;
+
+	sLBParticleStructsAllocFree = NULL;
+
+	for (i = 0; i < ARRAY_COUNT(sLBParticleStructsAllocLinks); i++)
+	{
+		sLBParticleStructsAllocLinks[i] = NULL;
+	}
+	for (i = 0; i < (s32)gPortRollbackLBParticleStructsAllocCount; i++)
+	{
+		LBParticle *pc = gPortRollbackLBParticleStructsAllocBuf[i];
+
+		if (pc != NULL)
+		{
+			memset(pc, 0, sizeof(*pc));
+			pc->next = sLBParticleStructsAllocFree;
+			sLBParticleStructsAllocFree = pc;
+		}
+	}
+
+	sLBParticleGeneratorsAllocFree = NULL;
+	sLBParticleGeneratorsQueued = NULL;
+	sLBParticleGeneratorsLastProcessed = NULL;
+
+	for (i = 0; i < (s32)gPortRollbackLBParticleGeneratorsAllocCount; i++)
+	{
+		LBGenerator *gn = gPortRollbackLBParticleGeneratorsAllocBuf[i];
+
+		if (gn != NULL)
+		{
+			memset(gn, 0, sizeof(*gn));
+			gn->next = sLBParticleGeneratorsAllocFree;
+			sLBParticleGeneratorsAllocFree = gn;
+		}
+	}
+
+	sLBParticleTransformsAllocFree = NULL;
+
+	for (i = 0; i < (s32)gPortRollbackLBParticleTransformsAllocCount; i++)
+	{
+		LBTransform *xf = gPortRollbackLBParticleTransformsAllocBuf[i];
+
+		if (xf != NULL)
+		{
+			memset(xf, 0, sizeof(*xf));
+			xf->next = sLBParticleTransformsAllocFree;
+			sLBParticleTransformsAllocFree = xf;
+		}
+	}
+
+	for (i = 0; i < ARRAY_COUNT(sLBParticleAttachDObjs); i++)
+	{
+		sLBParticleAttachDObjs[i] = NULL;
+	}
+
+	gLBParticleStructsUsedNum = 0;
+	gLBParticleGeneratorsUsedNum = 0;
+	gLBParticleTransformsUsedNum = 0;
+	dLBParticleCurrentGeneratorID = 0;
+	dLBParticleCurrentTransformID = 0;
+}
+#endif
 
 // 0x800CEBC0 - WARNING: Big Endian only!
 u8* lbParticleReadFloatBigEnd(u8 *csr, f32 *f)
@@ -1482,6 +1594,9 @@ void lbParticleStructFuncRun(GObj *gobj)
 	LBParticle *prev_pc;
 	LBParticle *current_pc;
 	LBParticle *next_pc;
+#ifdef PORT
+	u32 visited;
+#endif
 
 	for (i = 0; i < ARRAY_COUNT(sLBParticleStructsAllocLinks); i++, flags >>= 1)
 	{
@@ -1493,8 +1608,40 @@ void lbParticleStructFuncRun(GObj *gobj)
 
 		current_pc = sLBParticleStructsAllocLinks[i];
 
+#ifdef PORT
+		visited = 0;
+#endif
 		while (current_pc != NULL)
 		{
+#ifdef PORT
+			if (++visited > 1024)
+			{
+				port_log("LBP clip bank=%d pc=%p nx=%p pv=%p g=%p fl=%08x\n",
+				         i, (void*)current_pc, (void*)current_pc->next, (void*)prev_pc, (void*)gobj, gobj->flags);
+				if (rollback_crash_log_particle_info_enabled() != 0)
+				{
+					rollback_crash_log_external("LBP clip bank=%d pc=%p nx=%p pv=%p g=%p fl=%08x\n",
+					         i, (void*)current_pc, (void*)current_pc->next, (void*)prev_pc, (void*)gobj, gobj->flags);
+				}
+				if (prev_pc != NULL)
+				{
+					prev_pc->next = NULL;
+				}
+				else sLBParticleStructsAllocLinks[i] = NULL;
+				break;
+			}
+			if (current_pc->next == current_pc)
+			{
+				port_log("LBP self bank=%d pc=%p g=%p fl=%08x\n",
+				         i, (void*)current_pc, (void*)gobj, gobj->flags);
+				if (rollback_crash_log_particle_info_enabled() != 0)
+				{
+					rollback_crash_log_external("LBP self bank=%d pc=%p g=%p fl=%08x\n",
+					         i, (void*)current_pc, (void*)gobj, gobj->flags);
+				}
+				current_pc->next = NULL;
+			}
+#endif
 			next_pc = lbParticleUpdateStruct(current_pc, prev_pc, i);
 
 			if (current_pc->next == next_pc)
@@ -2228,6 +2375,9 @@ GObj* lbParticleAllocGenerators(s32 num)
 	s32 i;
 
 	sLBParticleGeneratorsAllocFree = sLBParticleGeneratorsQueued = NULL;
+#ifdef PORT
+    gPortRollbackLBParticleGeneratorsAllocCount = 0;
+#endif
 
 	for (i = num - 1; i >= 0; i--)
 	{
@@ -2237,6 +2387,12 @@ GObj* lbParticleAllocGenerators(s32 num)
 		{
 			return NULL;
 		}
+#ifdef PORT
+        if (gPortRollbackLBParticleGeneratorsAllocCount < ARRAY_COUNT(gPortRollbackLBParticleGeneratorsAllocBuf))
+        {
+            gPortRollbackLBParticleGeneratorsAllocBuf[gPortRollbackLBParticleGeneratorsAllocCount++] = gn;
+        }
+#endif
 		gn->next = sLBParticleGeneratorsAllocFree;
 
 		sLBParticleGeneratorsAllocFree = gn;

@@ -3,6 +3,8 @@
 #include "Compat.h"
 #include "../bridge/framebuffer_capture.h"
 #include "../enhancements/enhancements.h"
+#include "../native_dialog.h"
+#include "../rollback_netplay.h"
 
 #include <fast/backends/gfx_rendering_api.h>
 #include <ship/Context.h>
@@ -373,6 +375,22 @@ void PortMenu::AddMenuWindows() {
         .WindowName("Input Editor")
         .HideInSearch(true)
         .Options(WindowButtonOptions().Tooltip("Toggles the controller configuration window."));
+
+    path.sidebarName = "Netplay";
+    AddSidebarEntry("Windows", "Netplay", 1);
+    AddWidget(path, "Rollback Netplay", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Host", WIDGET_WINDOW_BUTTON)
+        .CVar("gOpenWindows.NetplayHost")
+        .RaceDisable(false)
+        .WindowName("Netplay Host")
+        .HideInSearch(true)
+        .Options(WindowButtonOptions().Tooltip("Opens the rollback netplay host window."));
+    AddWidget(path, "Join", WIDGET_WINDOW_BUTTON)
+        .CVar("gOpenWindows.NetplayJoin")
+        .RaceDisable(false)
+        .WindowName("Netplay Join")
+        .HideInSearch(true)
+        .Options(WindowButtonOptions().Tooltip("Opens the rollback netplay join window."));
 }
 
 void PortMenu::AddMenuAssets() {
@@ -401,6 +419,71 @@ void PortMenu::AddMenuAssets() {
               WIDGET_TEXT);
 }
 
+void PortMenu::AddMenuRollback() {
+    AddMenuEntry("Rollback", CVAR_SETTING("Menu.RollbackSidebarSection"));
+
+    WidgetPath path = { "Rollback", "Replay", SECTION_COLUMN_1 };
+    AddSidebarEntry("Rollback", "Replay", 1);
+    AddWidget(path, "Replay Tools", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Start Recording Session", WIDGET_BUTTON)
+        .RaceDisable(false)
+        .Callback([](WidgetInfo&) {
+            if (!rollback_netplay_start_recording_session()) {
+                SDL_ShowSimpleMessageBox(
+                    SDL_MESSAGEBOX_ERROR, "Rollback recording failed",
+                    "Could not start the rollback recording session. Check rollback.log next to BattleShip.exe.",
+                    nullptr);
+            }
+        })
+        .Options(ButtonOptions().Tooltip("Starts a rollback replay recording session.").Size(Sizes::Inline));
+    AddWidget(path, "Load Recording Session", WIDGET_BUTTON)
+        .RaceDisable(false)
+        .Callback([](WidgetInfo&) {
+            const std::string replayPath = OpenFileDialog("Load rollback replay", { "bsr" });
+            if (!replayPath.empty() && !rollback_netplay_load_recording_session(replayPath.c_str())) {
+                SDL_ShowSimpleMessageBox(
+                    SDL_MESSAGEBOX_ERROR, "Rollback playback failed",
+                    "Could not load the rollback recording. Check rollback.log next to BattleShip.exe.",
+                    nullptr);
+            }
+        })
+        .Options(ButtonOptions().Tooltip("Loads and plays a rollback replay recording.").Size(Sizes::Inline));
+    AddWidget(path, "Stress Test Recording", WIDGET_BUTTON)
+        .RaceDisable(false)
+        .Callback([](WidgetInfo&) {
+            const std::string replayPath = OpenFileDialog("Stress test rollback replay", { "bsr" });
+            if (!replayPath.empty() && !rollback_netplay_load_stress_test_session(replayPath.c_str())) {
+                SDL_ShowSimpleMessageBox(
+                    SDL_MESSAGEBOX_ERROR, "Rollback stress test failed",
+                    "Could not load the rollback recording for stress test. Check rollback.log next to BattleShip.exe.",
+                    nullptr);
+            }
+        })
+        .Options(ButtonOptions().Tooltip("Loads a rollback replay for resimulation stress testing.").Size(Sizes::Inline));
+
+    path.sidebarName = "Netplay";
+    AddSidebarEntry("Rollback", "Netplay", 1);
+    AddWidget(path, "Netplay", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Host", WIDGET_WINDOW_BUTTON)
+        .CVar("gOpenWindows.NetplayHost")
+        .RaceDisable(false)
+        .WindowName("Netplay Host")
+        .HideInSearch(true)
+        .Options(WindowButtonOptions().Tooltip("Opens the rollback netplay host window."));
+    AddWidget(path, "Join", WIDGET_WINDOW_BUTTON)
+        .CVar("gOpenWindows.NetplayJoin")
+        .RaceDisable(false)
+        .WindowName("Netplay Join")
+        .HideInSearch(true)
+        .Options(WindowButtonOptions().Tooltip("Opens the rollback netplay join window."));
+    AddWidget(path, "Record Netplay Replays", WIDGET_CHECKBOX)
+        .RaceDisable(false)
+        .ValuePointer(&mRecordNetplayReplays)
+        .PreFunc([this](WidgetInfo&) { mRecordNetplayReplays = rollback_netplay_get_record_netplay_replays(); })
+        .Callback([this](WidgetInfo&) { rollback_netplay_set_record_netplay_replays(mRecordNetplayReplays); })
+        .Options(CheckboxOptions().Tooltip("Saves host/client rollback netplay input and hash replays."));
+}
+
 void PortMenu::AddMenuAbout() {
     AddMenuEntry("About", CVAR_SETTING("Menu.AboutSidebarSection"));
 
@@ -416,6 +499,7 @@ void PortMenu::AddMenuElements() {
     AddMenuSettings();
     AddMenuWindows();
     AddMenuAssets();
+    AddMenuRollback();
     AddMenuAbout();
 
     if (CVarGetInteger(CVAR_SETTING("Menu.SidebarSearch"), 0)) {

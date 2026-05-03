@@ -22,6 +22,7 @@
 #include "gameloop.h"
 #include "coroutine.h"
 #include "port.h"
+#include "rollback_netplay.h"
 #include "port_watchdog.h"
 
 #include <libultraship/libultraship.h>
@@ -491,6 +492,7 @@ void PortPushFrame(void)
 	/* Capture the wall-clock start of this PortPushFrame for the
 	 * frame-pacing fallback below. */
 	auto frameStart = std::chrono::steady_clock::now();
+	rollback_netplay_begin_frame(static_cast<unsigned int>(sFrameCount));
 
 	/* Pump SDL events so the window stays responsive and WindowIsRunning
 	 * detects the close button. HandleEvents also updates controller state. */
@@ -526,6 +528,7 @@ void PortPushFrame(void)
 	port_resume_service_threads();
 
 	sFrameCount++;
+	rollback_netplay_end_frame(static_cast<unsigned int>(sFrameCount));
 
 	/* VI-style idle presentation: when no gfx task was submitted this VI,
 	 * original hardware still scans out the current RDRAM framebuffer.

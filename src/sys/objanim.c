@@ -3,6 +3,8 @@
 #ifdef PORT
 #include <port_log.h>
 extern void portFixupMObjSub(void *mobjsub);
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
 #endif
 
 extern void syInterpCubic(Vec3f*, void*, f32);
@@ -171,6 +173,20 @@ void gcAddAnimJointAll(GObj *gobj, AObjEvent32 **anim_joints, f32 anim_frame)
 {
     DObj *dobj = DObjGetStruct(gobj);
     ub8 is_anim_root = TRUE;
+
+#ifdef PORT
+    if (((uintptr_t)anim_joints == (uintptr_t)0xFFFFFFFFFFFFFFFFull) ||
+        ((uintptr_t)anim_joints == (uintptr_t)0xCDCDCDCDCDCDCDCDull))
+    {
+        rollback_crash_log_external("SSB64 rollback: gcAddAnimJointAll skipped invalid anim_joints gobj=%p id=%u obj=%p anim_joints=%p anim_frame=%f\n",
+            (void*)gobj,
+            (gobj != NULL) ? gobj->id : 0,
+            (gobj != NULL) ? gobj->obj : NULL,
+            (void*)anim_joints,
+            anim_frame);
+        return;
+    }
+#endif
     
     gobj->anim_frame = anim_frame;
 
@@ -877,6 +893,7 @@ void gcPlayDObjAnimJoint(DObj *dobj)
 {
     f32 value; // array_dobjs
     AObj *aobj;
+    AObj *next_aobj;
     f32 temp_f16;
     f32 temp_f12;
     f32 temp_f18;
@@ -886,6 +903,7 @@ void gcPlayDObjAnimJoint(DObj *dobj)
     f32 temp_f24;
 #ifdef PORT
     static s32 sGCPlayDObjTraILogCount = 0;
+    s32 aobj_watchdog = 0;
 #endif
 
     if (dobj->anim_wait != AOBJ_ANIM_NULL) 
@@ -894,6 +912,7 @@ void gcPlayDObjAnimJoint(DObj *dobj)
 
         while (aobj != NULL)
         {
+            next_aobj = aobj->next;
             if (aobj->kind != nGCAnimKindNone)
             {
                 if (dobj->anim_wait != AOBJ_ANIM_END) 
@@ -991,7 +1010,19 @@ void gcPlayDObjAnimJoint(DObj *dobj)
                     }
                 }
             }
-            aobj = aobj->next;
+#ifdef PORT
+            if ((next_aobj == aobj) || (++aobj_watchdog >= 64))
+            {
+                if (rollback_crash_log_is_active() != 0)
+                {
+                    rollback_crash_log_external("SSB64 rollback: gcPlayDObjAnimJoint clipped aobj chain dobj=%p aobj=%p next=%p wait=%f frame=%f speed=%f\n",
+                        dobj, aobj, next_aobj, dobj->anim_wait, dobj->anim_frame, dobj->anim_speed);
+                }
+                aobj->next = NULL;
+                break;
+            }
+#endif
+            aobj = next_aobj;
         }
         if (dobj->anim_wait == AOBJ_ANIM_END) 
         { 
@@ -1427,6 +1458,7 @@ void gcPlayMObjMatAnim(MObj *mobj)
 {
     f32 value;
     AObj *aobj;
+    AObj *next_aobj;
     f32 temp_f16;
     f32 temp_f12;
     f32 temp_f18;
@@ -1450,6 +1482,9 @@ void gcPlayMObjMatAnim(MObj *mobj)
     s32 interp;
     SYColorPack sp38; // sp38
     SYColorPack sp34; // sp34
+#ifdef PORT
+    s32 aobj_watchdog = 0;
+#endif
 
     if (mobj->anim_wait != AOBJ_ANIM_NULL) 
     {
@@ -1457,6 +1492,7 @@ void gcPlayMObjMatAnim(MObj *mobj)
         
         while (aobj != NULL)
         {
+            next_aobj = aobj->next;
             if (aobj->kind != nGCAnimKindNone) 
             {
                 if (mobj->anim_wait != AOBJ_ANIM_END) 
@@ -1695,7 +1731,19 @@ void gcPlayMObjMatAnim(MObj *mobj)
                     }
                 }
             }
-            aobj = aobj->next;
+#ifdef PORT
+            if ((next_aobj == aobj) || (++aobj_watchdog >= 64))
+            {
+                if (rollback_crash_log_is_active() != 0)
+                {
+                    rollback_crash_log_external("SSB64 rollback: gcPlayMObjMatAnim clipped aobj chain mobj=%p aobj=%p next=%p wait=%f speed=%f\n",
+                        mobj, aobj, next_aobj, mobj->anim_wait, mobj->anim_speed);
+                }
+                aobj->next = NULL;
+                break;
+            }
+#endif
+            aobj = next_aobj;
         }
         if (mobj->anim_wait == AOBJ_ANIM_END)
         {

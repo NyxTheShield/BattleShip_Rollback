@@ -1,5 +1,8 @@
 #include <ef/effect.h>
 
+#ifdef PORT
+extern int rollback_effect_render_disabled(void);
+#endif
 
 // 0x800FCCC0
 void efDisplayCLDProcDisplay(GObj *effect_gobj)
@@ -37,6 +40,12 @@ void efDisplayMakeXLU(void)
 // 0x800FCEEC
 void efDisplayZPerspXLUProcDisplay(GObj *effect_gobj)
 {
+#ifdef PORT
+    if (rollback_effect_render_disabled() != 0)
+    {
+        return;
+    }
+#endif
     gDPPipeSync(gSYTaskmanDLHeads[0]++);
     gDPSetRenderMode(gSYTaskmanDLHeads[0]++, G_RM_XLU_SURF, G_RM_XLU_SURF2);
 
@@ -51,6 +60,12 @@ void efDisplayZPerspXLUProcDisplay(GObj *effect_gobj)
 // 0x800FCFCC
 void efDisplayZPerspCLDProcDisplay(GObj *effect_gobj)
 {
+#ifdef PORT
+    if (rollback_effect_render_disabled() != 0)
+    {
+        return;
+    }
+#endif
     gDPPipeSync(gSYTaskmanDLHeads[0]++);
     gDPSetRenderMode(gSYTaskmanDLHeads[0]++, G_RM_CLD_SURF, G_RM_CLD_SURF2);
 
@@ -65,6 +80,12 @@ void efDisplayZPerspCLDProcDisplay(GObj *effect_gobj)
 // 0x800FD0AC
 void efDisplayZPerspAAXLUProcDisplay(GObj *effect_gobj)
 {
+#ifdef PORT
+    if (rollback_effect_render_disabled() != 0)
+    {
+        return;
+    }
+#endif
     gDPPipeSync(gSYTaskmanDLHeads[0]++);
     gDPSetRenderMode(gSYTaskmanDLHeads[0]++, G_RM_AA_ZB_XLU_SURF, G_RM_AA_ZB_XLU_SURF2);
 

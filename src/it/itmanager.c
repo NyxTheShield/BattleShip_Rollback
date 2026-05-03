@@ -128,6 +128,10 @@ s32 gITManagerDisplayMode;
 // 0x8018D094 - points to next available item struct
 ITStruct *gITManagerStructsAllocFree;
 
+#ifdef PORT
+ITStruct *gPortRollbackITStructsAllocBuf;
+#endif
+
 // 0x8018D098
 ITAppearActor gITManagerAppearActor;
 
@@ -144,6 +148,9 @@ void itManagerInitItems(void) // Many linker things here
     s32 i;
 
     gITManagerStructsAllocFree = ip = syTaskmanMalloc(sizeof(ITStruct) * ITEM_ALLOC_MAX, 0x8);
+#ifdef PORT
+    gPortRollbackITStructsAllocBuf = ip;
+#endif
 
     for (i = 0; i < (ITEM_ALLOC_MAX - 1); i++)
     {

@@ -3,6 +3,12 @@
 #include <ft/fighter.h>
 #include <sc/scene.h>
 
+#ifdef PORT
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
+extern int rollback_crash_log_weapon_info_enabled(void);
+#endif
+
 // // // // // // // // // // // //
 //                               //
 //           FUNCTIONS           //
@@ -463,6 +469,29 @@ void wpProcessProcSearchHitWeapon(GObj *this_gobj) // Scan for hitbox collision 
 void wpProcessProcHitCollisions(GObj *weapon_gobj)
 {
     WPStruct *wp = wpGetStruct(weapon_gobj);
+
+#ifdef PORT
+    if (rollback_crash_log_weapon_info_enabled() != 0)
+    {
+        rollback_crash_log_external("WPHIT g=%p id=%u ok=%u obj=%p wp=%p k=%d hn=%d hr=%d hs=%d ph=%p ps=%p po=%p own=%p l=%u nx=%p pv=%p\n",
+                                    weapon_gobj,
+                                    weapon_gobj != NULL ? weapon_gobj->id : 0,
+                                    weapon_gobj != NULL ? weapon_gobj->obj_kind : 0,
+                                    weapon_gobj != NULL ? weapon_gobj->obj : NULL,
+                                    wp,
+                                    wp != NULL ? wp->kind : -1,
+                                    wp != NULL ? wp->hit_normal_damage : -1,
+                                    wp != NULL ? wp->hit_refresh_damage : -1,
+                                    wp != NULL ? wp->hit_shield_damage : -1,
+                                    wp != NULL ? wp->proc_hit : NULL,
+                                    wp != NULL ? wp->proc_shield : NULL,
+                                    wp != NULL ? wp->proc_hop : NULL,
+                                    wp != NULL ? wp->owner_gobj : NULL,
+                                    weapon_gobj != NULL ? weapon_gobj->link_id : 0,
+                                    weapon_gobj != NULL ? weapon_gobj->link_next : NULL,
+                                    weapon_gobj != NULL ? weapon_gobj->link_prev : NULL);
+    }
+#endif
 
     if ((wp->hit_normal_damage != 0) || (wp->hit_refresh_damage != 0))
     {

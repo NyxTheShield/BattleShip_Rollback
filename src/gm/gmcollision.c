@@ -4,6 +4,11 @@
 #include <sc/scmanager.h>
 #include <sys/debug.h>
 
+#ifdef PORT
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
+#endif
+
 // // // // // // // // // // // //
 //                               //
 //           FUNCTIONS           //
@@ -493,13 +498,87 @@ void func_ovl2_800EDE5C(DObj *main_dobj)
 void gmCollisionGetFighterPartsWorldPosition(DObj *main_dobj, Vec3f *vec)
 {
     FTParts *parts;
-    u32 flag = ftGetStruct(main_dobj->parent_gobj)->is_use_animlocks;
+    GObj *fighter_gobj;
+    FTStruct *fp;
+    u32 flag;
+
+#ifdef PORT
+    static s32 sInvalidPartsWorldPositionLogs = 0;
+#endif
+
+    if ((main_dobj == NULL) || (vec == NULL) || (main_dobj == DOBJ_PARENT_NULL))
+    {
+#ifdef PORT
+        if (rollback_crash_log_is_active() && (sInvalidPartsWorldPositionLogs < 8))
+        {
+            rollback_crash_log_external("SSB64 rollback: gmCollisionGetFighterPartsWorldPosition invalid args dobj=%p vec=%p\n",
+                                        main_dobj,
+                                        vec);
+            sInvalidPartsWorldPositionLogs++;
+        }
+#endif
+        if (vec != NULL)
+        {
+            vec->x = vec->y = vec->z = 0.0F;
+        }
+        return;
+    }
+
+    fighter_gobj = main_dobj->parent_gobj;
+
+    if (fighter_gobj == NULL)
+    {
+#ifdef PORT
+        if (rollback_crash_log_is_active() && (sInvalidPartsWorldPositionLogs < 8))
+        {
+            rollback_crash_log_external("SSB64 rollback: gmCollisionGetFighterPartsWorldPosition missing parent dobj=%p\n",
+                                        main_dobj);
+            sInvalidPartsWorldPositionLogs++;
+        }
+#endif
+        vec->x = vec->y = vec->z = 0.0F;
+        return;
+    }
+
+    fp = ftGetStruct(fighter_gobj);
+
+    if (fp == NULL)
+    {
+#ifdef PORT
+        if (rollback_crash_log_is_active() && (sInvalidPartsWorldPositionLogs < 8))
+        {
+            rollback_crash_log_external("SSB64 rollback: gmCollisionGetFighterPartsWorldPosition missing fighter struct dobj=%p parent=%p\n",
+                                        main_dobj,
+                                        fighter_gobj);
+            sInvalidPartsWorldPositionLogs++;
+        }
+#endif
+        vec->x = vec->y = vec->z = 0.0F;
+        return;
+    }
+
+    flag = fp->is_use_animlocks;
 
     if (flag == FALSE)
     {
         while (main_dobj != DOBJ_PARENT_NULL)
         {
             parts = ftGetParts(main_dobj);
+
+            if (parts == NULL)
+            {
+#ifdef PORT
+                if (rollback_crash_log_is_active() && (sInvalidPartsWorldPositionLogs < 8))
+                {
+                    rollback_crash_log_external("SSB64 rollback: gmCollisionGetFighterPartsWorldPosition missing parts dobj=%p parent=%p\n",
+                                                main_dobj,
+                                                fighter_gobj);
+                    sInvalidPartsWorldPositionLogs++;
+                }
+#endif
+                vec->x = vec->y = vec->z = 0.0F;
+                return;
+            }
 
             if (parts->unk_dobjtrans_0x5 != 0)
             {
@@ -521,6 +600,21 @@ void gmCollisionGetFighterPartsWorldPosition(DObj *main_dobj, Vec3f *vec)
     else
     {
         parts = ftGetParts(main_dobj);
+
+        if (parts == NULL)
+        {
+#ifdef PORT
+            if (rollback_crash_log_is_active() && (sInvalidPartsWorldPositionLogs < 8))
+            {
+                rollback_crash_log_external("SSB64 rollback: gmCollisionGetFighterPartsWorldPosition missing animlock parts dobj=%p parent=%p\n",
+                                            main_dobj,
+                                            fighter_gobj);
+                sInvalidPartsWorldPositionLogs++;
+            }
+#endif
+            vec->x = vec->y = vec->z = 0.0F;
+            return;
+        }
 
         if (parts->unk_dobjtrans_0x5 == 0)
         {

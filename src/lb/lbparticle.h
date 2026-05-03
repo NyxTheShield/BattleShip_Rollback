@@ -62,6 +62,7 @@ extern LBParticle* lbParticleMakeScriptID(s32 bank_id, s32 script_id);
 extern void LBParticleProcessStruct(LBParticle *pc);
 extern void lbParticleEjectStruct(LBParticle *this_pc);
 extern void lbParticleEjectStructAll(void);
+extern void lbParticleResetAllForRollback(void);
 extern u8* lbParticleReadFloatBigEnd(u8 *csr, f32 *f);
 extern u8* lbParticleReadUShort(u8 *csr, u16 *s);
 extern void lbParticleRotateVel(LBParticle *pc, f32 angle);

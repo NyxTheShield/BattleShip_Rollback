@@ -11,7 +11,7 @@
  *    warning and quietly disable capture.
  *  - The init function bails immediately if SSB64_RENDERDOC_FRAMES is unset,
  *    so the dynamic library load happens only when explicitly requested.
- *  - All logging goes through port_log so it lands in ssb64.log alongside
+ *  - All logging goes through port_log so it lands in debug.log alongside
  *    the other port diagnostics.
  */
 

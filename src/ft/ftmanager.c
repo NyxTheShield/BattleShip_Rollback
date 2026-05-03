@@ -57,6 +57,10 @@ size_t gFTManagerFigatreeHeapSize;
 // 0x80130DA0
 LBFileNode sFTManagerForceStatusBuffer[7];
 
+#ifdef PORT
+u32 gPortRollbackFTAllocCount;
+#endif
+
 // // // // // // // // // // // //
 //                               //
 //           FUNCTIONS           //
@@ -148,6 +152,9 @@ void ftManagerAllocFighter(u32 data_flags, s32 allocs_num)
     FTFileSize *file_size;
     size_t heap_size;
 
+#ifdef PORT
+    gPortRollbackFTAllocCount = allocs_num;
+#endif
     heap_size = 0;
 
     sFTManagerStructsAllocBuf = sFTManagerStructsAllocFree = syTaskmanMalloc(sizeof(FTStruct) * allocs_num, 0x8);

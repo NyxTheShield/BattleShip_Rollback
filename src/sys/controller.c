@@ -4,6 +4,7 @@
 #include <sys/scheduler.h>
 #include <missing_libultra.h>
 #include <PR/os.h>
+#include <stddef.h>
 
 // 0x800450F0
 OSMesgQueue sSYControllerInitMesgQueue; // Queue for OS controller Init, Status, and Read
@@ -168,6 +169,9 @@ void syControllerUpdateGlobalData(void)
 {
     s32 i;
     SYController *players, *sys = &gSYControllerMain;
+#ifdef PORT
+    extern void rollback_netplay_capture_game_controllers(void *controllers, size_t controller_count, size_t controller_stride);
+#endif
 
     for (i = 0; i < (ARRAY_COUNT(sSYControllerDescs) + ARRAY_COUNT(gSYControllerDevices)) / 2; i++)
     {
@@ -184,6 +188,10 @@ void syControllerUpdateGlobalData(void)
         }
     }
     syControllerUpdateDeviceIndexes();
+
+#ifdef PORT
+    rollback_netplay_capture_game_controllers(gSYControllerDevices, ARRAY_COUNT(gSYControllerDevices), sizeof(gSYControllerDevices[0]));
+#endif
 
     players = &gSYControllerDevices[gSYControllerDeviceStatuses[0]];
 

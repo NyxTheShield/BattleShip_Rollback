@@ -22,6 +22,8 @@ extern void portFixupSprite(void *sprite);
 extern void portFixupBitmapArray(void *bitmaps, unsigned int count);
 extern void portFixupSpriteBitmapData(void *sprite, void *bitmaps);
 extern void portFixupRawTextureBSWAP32(void *base, size_t bytes);
+#define syUtilsRandFloat syUtilsRandVisualFloat
+#define syUtilsRandIntRange syUtilsRandVisualIntRange
 
 /* Ensure a Sprite* read from reloc file data has its header, bitmap
  * array, and texel data in the correct byte order for LE rendering.

@@ -25,8 +25,12 @@
 #include "enhancements/enhancements.h"
 #include "first_run.h"
 #include "gui/PortMenu.h"
+#include "gui/NetplayWindow.h"
+#include "gui/RollbackStatsOverlay.h"
 #include "renderdoc_trigger.h"
 #include "port_log.h"
+#include "rollback_netplay.h"
+#include "rollback_state.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -71,10 +75,49 @@ static void portSignalHandler(int sig)
 }
 
 static volatile LONG sMinidumpWritten = 0;
+static volatile LONG sDbgHelpInitialized = 0;
+
+static void portEnsureDbgHelp()
+{
+	if (InterlockedCompareExchange(&sDbgHelpInitialized, 1, 0) == 0) {
+		SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+		if (!SymInitialize(GetCurrentProcess(), nullptr, TRUE)) {
+			sDbgHelpInitialized = 0;
+		}
+	}
+}
 
 static void portResolveSymbol(void* addr, char* out, size_t cap)
 {
 	out[0] = '\0';
+	portEnsureDbgHelp();
+
+	char symbolBuffer[sizeof(SYMBOL_INFO) + MAX_SYM_NAME] = {0};
+	auto* symbol = reinterpret_cast<SYMBOL_INFO*>(symbolBuffer);
+	symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+	symbol->MaxNameLen = MAX_SYM_NAME;
+	DWORD64 displacement = 0;
+
+	if (SymFromAddr(GetCurrentProcess(), reinterpret_cast<DWORD64>(addr), &displacement, symbol)) {
+		IMAGEHLP_LINE64 line = {};
+		line.SizeOfStruct = sizeof(line);
+		DWORD lineDisplacement = 0;
+
+		if (SymGetLineFromAddr64(GetCurrentProcess(), reinterpret_cast<DWORD64>(addr), &lineDisplacement, &line)) {
+			std::snprintf(out, cap, "%s+0x%llx %s:%lu",
+			              symbol->Name,
+			              static_cast<unsigned long long>(displacement),
+			              line.FileName,
+			              line.LineNumber);
+			return;
+		}
+
+		std::snprintf(out, cap, "%s+0x%llx",
+		              symbol->Name,
+		              static_cast<unsigned long long>(displacement));
+		return;
+	}
+
 	HMODULE mod = nullptr;
 	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
 	                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -85,6 +128,41 @@ static void portResolveSymbol(void* addr, char* out, size_t cap)
 		modName = modName ? modName + 1 : modPath;
 		std::snprintf(out, cap, "%s+0x%llx", modName,
 		             (unsigned long long)((uintptr_t)addr - (uintptr_t)mod));
+	}
+}
+
+static void portLogRollbackExceptionContext(const char* prefix)
+{
+	rollback_log_external("SSB64 rollback native exception: %s context battle_frame=%u host_frame=%u resim_active=%d resim_start=%u resim_target=%u crash_log_active=%d\n",
+	                      prefix,
+	                      rollback_netplay_get_battle_frame(),
+	                      rollback_netplay_get_host_frame(),
+	                      rollback_netplay_is_resim_active(),
+	                      rollback_netplay_get_resim_start_frame(),
+	                      rollback_netplay_get_resim_target_frame(),
+	                      rollback_crash_log_is_active());
+	rollback_crash_log_external("SSB64 rollback native exception: %s context battle_frame=%u host_frame=%u resim_active=%d resim_start=%u resim_target=%u crash_log_active=%d\n",
+	                            prefix,
+	                            rollback_netplay_get_battle_frame(),
+	                            rollback_netplay_get_host_frame(),
+	                            rollback_netplay_is_resim_active(),
+	                            rollback_netplay_get_resim_start_frame(),
+	                            rollback_netplay_get_resim_target_frame(),
+	                            rollback_crash_log_is_active());
+}
+
+static void portLogRollbackStackToCrashLog(const char* prefix)
+{
+	void* frames[32];
+	WORD nframes = RtlCaptureStackBackTrace(0, 32, frames, nullptr);
+	for (WORD i = 0; i < nframes; i++) {
+		char fsym[768] = {0};
+		portResolveSymbol(frames[i], fsym, sizeof(fsym));
+		rollback_crash_log_external("SSB64 rollback native exception: %s stack[%02u] %p %s\n",
+		                            prefix,
+		                            i,
+		                            frames[i],
+		                            fsym[0] ? fsym : "(no sym)");
 	}
 }
 
@@ -126,10 +204,22 @@ static LONG CALLBACK portWindowsVectoredHandler(EXCEPTION_POINTERS* info)
 	portResolveSymbol(addr, sym, sizeof(sym));
 	port_log("\n*** VECTORED EXCEPTION (first-chance) tid=%lu code=0x%08X addr=%p %s ***\n",
 	         GetCurrentThreadId(), (unsigned)code, addr, sym[0] ? sym : "(no sym)");
+	rollback_log_external("SSB64 rollback native exception: first-chance tid=%lu code=0x%08X addr=%p %s\n",
+	             GetCurrentThreadId(), (unsigned)code, addr, sym[0] ? sym : "(no sym)");
+	rollback_crash_log_external("SSB64 rollback native exception: first-chance tid=%lu code=0x%08X addr=%p %s\n",
+	             GetCurrentThreadId(), (unsigned)code, addr, sym[0] ? sym : "(no sym)");
+	portLogRollbackExceptionContext("first-chance");
 	if (code == EXCEPTION_ACCESS_VIOLATION && info->ExceptionRecord->NumberParameters >= 2) {
 		const char* op = info->ExceptionRecord->ExceptionInformation[0] == 0 ? "read" :
 		                 info->ExceptionRecord->ExceptionInformation[0] == 1 ? "write" : "execute";
 		port_log("    AV: %s at %p\n", op, (void*)info->ExceptionRecord->ExceptionInformation[1]);
+		rollback_log_external("SSB64 rollback native exception: AV %s at %p\n",
+		             op,
+		             (void*)info->ExceptionRecord->ExceptionInformation[1]);
+		rollback_crash_log_external("SSB64 rollback native exception: AV %s at %p\n",
+		             op,
+		             (void*)info->ExceptionRecord->ExceptionInformation[1]);
+		portLogRollbackStackToCrashLog("first-chance");
 	}
 
 	void* frames[32];
@@ -167,11 +257,29 @@ static LONG WINAPI portWindowsCrashFilter(EXCEPTION_POINTERS* info)
 	port_log("  address  = %p\n", addr);
 	port_log("  module   = %s (base=%p, rva=0x%llx)\n",
 	         modname[0] ? modname : "(unknown)", (void*)base, (unsigned long long)rva);
+	rollback_log_external("SSB64 rollback native exception: UNHANDLED code=0x%08X addr=%p module=%s rva=0x%llx\n",
+	             (unsigned)er->ExceptionCode,
+	             addr,
+	             modname[0] ? modname : "(unknown)",
+	             (unsigned long long)rva);
+	rollback_crash_log_external("SSB64 rollback native exception: UNHANDLED code=0x%08X addr=%p module=%s rva=0x%llx\n",
+	             (unsigned)er->ExceptionCode,
+	             addr,
+	             modname[0] ? modname : "(unknown)",
+	             (unsigned long long)rva);
+	portLogRollbackExceptionContext("unhandled");
 	if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2) {
 		const char* op = er->ExceptionInformation[0] == 0 ? "read" :
 		                 er->ExceptionInformation[0] == 1 ? "write" :
 		                 er->ExceptionInformation[0] == 8 ? "execute" : "?";
 		port_log("  AV: %s at %p\n", op, (void*)er->ExceptionInformation[1]);
+		rollback_log_external("SSB64 rollback native exception: UNHANDLED AV %s at %p\n",
+		             op,
+		             (void*)er->ExceptionInformation[1]);
+		rollback_crash_log_external("SSB64 rollback native exception: UNHANDLED AV %s at %p\n",
+		             op,
+		             (void*)er->ExceptionInformation[1]);
+		portLogRollbackStackToCrashLog("unhandled");
 	}
 #if defined(_M_X64) || defined(_M_AMD64)
 	const CONTEXT* c = info->ContextRecord;
@@ -344,6 +452,9 @@ static int PortInitImpl(int argc, char* argv[]) {
 		if (auto gui = window->GetGui()) {
 			port_log("SSB64: attaching Port menu ...\n");
 			gui->SetMenu(std::make_shared<ssb64::PortMenu>());
+			gui->AddGuiWindow(std::make_shared<ssb64::NetplayHostWindow>());
+			gui->AddGuiWindow(std::make_shared<ssb64::NetplayJoinWindow>());
+			gui->AddGuiWindow(std::make_shared<ssb64::RollbackStatsOverlay>());
 			port_log("SSB64: Port menu attached\n");
 		}
 	}
@@ -440,11 +551,15 @@ static int PortInitImpl(int argc, char* argv[]) {
 		0
 	);
 
+	rollback_init();
+	rollback_netplay_init();
 	port_log("SSB64: Resource factories registered — init complete\n");
 	return 0;
 }
 
 void PortShutdown(void) {
+	rollback_netplay_shutdown();
+	rollback_shutdown();
 	// Drop audio bridge resource references before Ship::Context goes away.
 	// Otherwise their shared_ptrs survive into __cxa_finalize_ranges and
 	// Ship::IResource::~IResource() lands on a shut-down spdlog.
@@ -460,19 +575,15 @@ int PortIsRunning(void) {
 } // extern "C"
 
 int main(int argc, char* argv[]) {
-	/* Use an absolute path for ssb64.log so it lands in a predictable
-	 * place regardless of how the binary was launched (Finder / open /
-	 * shell from any cwd). SDL_GetPrefPath returns the OS app-data dir
-	 * (~/Library/Application Support/BattleShip/, %APPDATA%\BattleShip\,
-	 * $XDG_DATA_HOME/BattleShip/) and creates it on demand — same dir
-	 * Ship::Context will later use for the user's saves and o2r. */
+	/* Keep crash diagnostics next to the executable so debug.log is easy to
+	 * collect from the same directory as BattleShip.exe. */
 	{
 		std::string logPath;
-		if (char* p = SDL_GetPrefPath(NULL, "BattleShip")) {
-			logPath = std::string(p) + "ssb64.log";
+		if (char* p = SDL_GetBasePath()) {
+			logPath = std::string(p) + "debug.log";
 			SDL_free(p);
 		} else {
-			logPath = "ssb64.log";  // last-resort cwd fallback
+			logPath = "debug.log";  // last-resort cwd fallback
 		}
 		port_log_init(logPath.c_str());
 	}

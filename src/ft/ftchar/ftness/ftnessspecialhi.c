@@ -79,6 +79,7 @@ sb32 ftNessSpecialHiCheckCollidePKThunder(GObj *fighter_gobj)
     {
         return FALSE;
     }
+
     ip = wpGetStruct(pkthunder_gobj);
 
     ft_pos_x = DObjGetStruct(fighter_gobj)->translate.vec.f.x;

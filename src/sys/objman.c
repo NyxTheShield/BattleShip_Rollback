@@ -5,9 +5,89 @@
 #include <sys/taskman.h>
 #include <sys/objdisplay.h>
 #include <sys/rdp.h>
+#include <stdint.h>
 #include <stddef.h>
 
 extern void port_log(const char *fmt, ...);
+extern void port_watchdog_note_gc_context(
+	int phase,
+	const void *gobj,
+	unsigned int gobj_id,
+	unsigned int gobj_kind,
+	const void *func,
+	const void *proc,
+	unsigned int proc_kind,
+	unsigned int proc_priority);
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
+
+#ifdef PORT
+static sb32 gcUnlinkGObjProcessFromPriorityQueueRobust(GObjProcess *gobjproc);
+
+static sb32 gcIsPortDebugFillPtr(const void *ptr)
+{
+	return (uintptr_t)ptr == (uintptr_t)0xCDCDCDCDCDCDCDCDull;
+}
+
+static sb32 gcPortDObjTreeContains(DObj *root_dobj, DObj *target_dobj, u32 *visited_count)
+{
+	DObj *current_dobj;
+
+	for (current_dobj = root_dobj; (current_dobj != NULL) && (*visited_count < 4096); current_dobj = current_dobj->sib_next)
+	{
+		(*visited_count)++;
+
+		if (current_dobj == target_dobj)
+		{
+			return TRUE;
+		}
+		if ((current_dobj->child != NULL) && (gcPortDObjTreeContains(current_dobj->child, target_dobj, visited_count) != FALSE))
+		{
+			return TRUE;
+		}
+		if (current_dobj->sib_next == current_dobj)
+		{
+			break;
+		}
+	}
+	return FALSE;
+}
+
+static sb32 gcPortIsDObjInActiveTree(DObj *target_dobj)
+{
+	u32 link_id;
+
+	if (target_dobj == NULL)
+	{
+		return FALSE;
+	}
+	for (link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++)
+	{
+		u32 visited_gobjs = 0;
+		GObj *active_gobj;
+
+		for (active_gobj = gGCCommonLinks[link_id]; (active_gobj != NULL) && (visited_gobjs < 4096); active_gobj = active_gobj->link_next)
+		{
+			visited_gobjs++;
+
+			if ((active_gobj->obj_kind == nGCCommonAppendDObj) && (active_gobj->obj != NULL))
+			{
+				u32 visited_dobjs = 0;
+
+				if (gcPortDObjTreeContains(DObjGetStruct(active_gobj), target_dobj, &visited_dobjs) != FALSE)
+				{
+					return TRUE;
+				}
+			}
+			if (active_gobj->link_next == active_gobj)
+			{
+				break;
+			}
+		}
+	}
+	return FALSE;
+}
+#endif
 
 // // // // // // // // // // // //
 //                               //
@@ -104,6 +184,34 @@ GCRotate dGCRotateDefaultRpy = { NULL, 0.0F, { 0.0F, 0.0F, 0.0F } };
 
 // 0x8003B914
 GCScale dGCScaleDefault = { NULL, { 1.0F, 1.0F, 1.0F } };
+
+#ifdef PORT
+GCSetup gPortRollbackGCSetup;
+GObjThread *gPortRollbackGObjThreadsPool;
+u32 gPortRollbackGObjThreadsNum;
+GObjStack *gPortRollbackGObjThreadStacksPool;
+u32 gPortRollbackGObjThreadStacksNum;
+GObjProcess *gPortRollbackGObjProcessesPool;
+u32 gPortRollbackGObjProcessesNum;
+GObj *gPortRollbackGObjsPool;
+u32 gPortRollbackGObjsNum;
+size_t gPortRollbackGObjSize;
+XObj *gPortRollbackXObjsPool;
+u32 gPortRollbackXObjsNum;
+AObj *gPortRollbackAObjsPool;
+u32 gPortRollbackAObjsNum;
+MObj *gPortRollbackMObjsPool;
+u32 gPortRollbackMObjsNum;
+DObj *gPortRollbackDObjsPool;
+u32 gPortRollbackDObjsNum;
+size_t gPortRollbackDObjSize;
+SObj *gPortRollbackSObjsPool;
+u32 gPortRollbackSObjsNum;
+size_t gPortRollbackSObjSize;
+CObj *gPortRollbackCObjsPool;
+u32 gPortRollbackCObjsNum;
+size_t gPortRollbackCObjSize;
+#endif
 
 // // // // // // // // // // // //
 //                               //
@@ -238,7 +346,36 @@ GObjProcess* gcGetGObjProcess(void)
 	}
 
 	gobjproc = sGCProcessHead;
+#ifdef PORT
+	if (gobjproc->link_next == gobjproc)
+	{
+		port_log("SSB64 rollback: gcGetGObjProcess broke self-loop free-list proc=%p parent=%p priority=%u\n",
+		         (void*)gobjproc, (void*)gobjproc->parent_gobj, (unsigned)gobjproc->priority);
+		rollback_crash_log_external("SSB64 rollback: gcGetGObjProcess broke self-loop free-list proc=%p parent=%p priority=%u\n",
+		         (void*)gobjproc, (void*)gobjproc->parent_gobj, (unsigned)gobjproc->priority);
+		sGCProcessHead = NULL;
+	}
+	else sGCProcessHead = sGCProcessHead->link_next;
+	if (!gcIsPortDebugFillPtr(gobjproc->priority_next) &&
+	    !gcIsPortDebugFillPtr(gobjproc->priority_prev) &&
+	    ((gobjproc->priority_next != NULL) || (gobjproc->priority_prev != NULL)))
+	{
+		port_log("SSB64 rollback: gcGetGObjProcess unlinking stale queued proc=%p parent=%p priority=%u next=%p prev=%p\n",
+		         (void*)gobjproc, (void*)gobjproc->parent_gobj, (unsigned)gobjproc->priority,
+		         (void*)gobjproc->priority_next, (void*)gobjproc->priority_prev);
+		rollback_crash_log_external("SSB64 rollback: gcGetGObjProcess unlinking stale queued proc=%p parent=%p priority=%u next=%p prev=%p\n",
+		         (void*)gobjproc, (void*)gobjproc->parent_gobj, (unsigned)gobjproc->priority,
+		         (void*)gobjproc->priority_next, (void*)gobjproc->priority_prev);
+		gcUnlinkGObjProcessFromPriorityQueueRobust(gobjproc);
+	}
+#else
 	sGCProcessHead = sGCProcessHead->link_next;
+#endif
+	gobjproc->link_next = NULL;
+	gobjproc->link_prev = NULL;
+	gobjproc->priority_next = NULL;
+	gobjproc->priority_prev = NULL;
+	gobjproc->parent_gobj = NULL;
 	sGCProcessesActive++;
 
 	return gobjproc;
@@ -299,13 +436,379 @@ loop_break:
 	parent_gobj->gobjproc_tail = gobjproc;
 }
 
+#ifdef PORT
+static sb32 gcIsGObjProcessInFreeList(GObjProcess *gobjproc)
+{
+	GObjProcess *current_gobjproc;
+	u32 visited;
+
+	if (gobjproc == NULL)
+	{
+		return FALSE;
+	}
+	current_gobjproc = sGCProcessHead;
+	for (visited = 0; (current_gobjproc != NULL) && (visited < 4096); visited++)
+	{
+		if (current_gobjproc == gobjproc)
+		{
+			return TRUE;
+		}
+		if (current_gobjproc->link_next == current_gobjproc)
+		{
+			break;
+		}
+		current_gobjproc = current_gobjproc->link_next;
+	}
+	return FALSE;
+}
+
+static sb32 gcUnlinkGObjProcessFromPriorityQueueRobust(GObjProcess *gobjproc)
+{
+	u32 priority;
+
+	for (priority = 0; priority < ARRAY_COUNT(sGCProcessQueue); priority++)
+	{
+		GObjProcess *prev_gobjproc = NULL;
+		GObjProcess *current_gobjproc = sGCProcessQueue[priority];
+		u32 visited;
+
+		for (visited = 0; (current_gobjproc != NULL) && (visited < 4096); visited++)
+		{
+			if (current_gobjproc == gobjproc)
+			{
+				if (prev_gobjproc != NULL)
+				{
+					prev_gobjproc->priority_next = current_gobjproc->priority_next;
+				}
+				else sGCProcessQueue[priority] = current_gobjproc->priority_next;
+
+				if (current_gobjproc->priority_next != NULL)
+				{
+					current_gobjproc->priority_next->priority_prev = prev_gobjproc;
+				}
+				current_gobjproc->priority_next = NULL;
+				current_gobjproc->priority_prev = NULL;
+				return TRUE;
+			}
+			if (current_gobjproc->priority_next == current_gobjproc)
+			{
+				break;
+			}
+			prev_gobjproc = current_gobjproc;
+			current_gobjproc = current_gobjproc->priority_next;
+		}
+	}
+	return FALSE;
+}
+#endif
+
 // 0x80007758
 void gcSetGObjProcessPrevAlloc(GObjProcess *gobjproc)
 {
+#ifdef PORT
+	if (gcIsGObjProcessInFreeList(gobjproc) != FALSE)
+	{
+		port_log("SSB64 rollback: gcSetGObjProcessPrevAlloc ignored duplicate process free-list member proc=%p parent=%p\n",
+		         (void*)gobjproc, (void*)gobjproc->parent_gobj);
+		return;
+	}
+	gobjproc->parent_gobj = NULL;
+	gobjproc->priority_next = NULL;
+	gobjproc->priority_prev = NULL;
+	gobjproc->link_prev = NULL;
+#endif
 	gobjproc->link_next = sGCProcessHead;
 	sGCProcessHead = gobjproc;
 	sGCProcessesActive--;
 }
+
+#ifdef PORT
+static sb32 gcIsGObjLinkedActive(GObj *gobj)
+{
+	GObj *current_gobj;
+	u32 visited;
+
+	if ((gobj == NULL) || (gobj->link_id >= ARRAY_COUNT(gGCCommonLinks)))
+	{
+		return FALSE;
+	}
+	current_gobj = gGCCommonLinks[gobj->link_id];
+	for (visited = 0; (current_gobj != NULL) && (visited < 4096); visited++)
+	{
+		if (current_gobj == gobj)
+		{
+			return TRUE;
+		}
+		if (current_gobj->link_next == current_gobj)
+		{
+			break;
+		}
+		current_gobj = current_gobj->link_next;
+	}
+	return FALSE;
+}
+
+static sb32 gcIsGObjLinkedAnyActiveForPort(GObj *gobj)
+{
+	GObj *current_gobj;
+	u32 link_id;
+	u32 visited;
+
+	if (gobj == NULL)
+	{
+		return FALSE;
+	}
+	for (link_id = 0; link_id < ARRAY_COUNT(gGCCommonLinks); link_id++)
+	{
+		current_gobj = gGCCommonLinks[link_id];
+		for (visited = 0; (current_gobj != NULL) && (visited < 4096); visited++)
+		{
+			if (current_gobj == gobj)
+			{
+				return TRUE;
+			}
+			if (current_gobj->link_next == current_gobj)
+			{
+				break;
+			}
+			current_gobj = current_gobj->link_next;
+		}
+	}
+	return FALSE;
+}
+
+static void gcRepairCommonLinkTailForPort(u8 link_id, const char *reason)
+{
+	GObj *current_gobj;
+	GObj *prev_gobj = NULL;
+	GObj *last_gobj = NULL;
+	u32 visited;
+
+	if (link_id >= ARRAY_COUNT(gGCCommonLinks))
+	{
+		return;
+	}
+	current_gobj = gGCCommonLinks[link_id];
+
+	for (visited = 0; (current_gobj != NULL) && (visited < 4096); visited++)
+	{
+		GObj *next_gobj = current_gobj->link_next;
+
+		if ((current_gobj->link_id != link_id) || (next_gobj == current_gobj))
+		{
+			port_log("SSB64 rollback: repaired common link %u reason=%s cut current=%p id=%u current_link=%u prev=%p next=%p head=%p old_tail=%p\n",
+				(unsigned)link_id,
+				reason,
+				(void*)current_gobj,
+				current_gobj->id,
+				(unsigned)current_gobj->link_id,
+				(void*)prev_gobj,
+				(void*)current_gobj->link_next,
+				(void*)gGCCommonLinks[link_id],
+				(void*)sGCCommonLinks[link_id]);
+			rollback_crash_log_external("SSB64 rollback: repaired common link %u reason=%s cut current=%p id=%u current_link=%u prev=%p next=%p head=%p old_tail=%p\n",
+				(unsigned)link_id,
+				reason,
+				(void*)current_gobj,
+				current_gobj->id,
+				(unsigned)current_gobj->link_id,
+				(void*)prev_gobj,
+				(void*)current_gobj->link_next,
+				(void*)gGCCommonLinks[link_id],
+				(void*)sGCCommonLinks[link_id]);
+			if (prev_gobj != NULL)
+			{
+				prev_gobj->link_next = NULL;
+			}
+			else gGCCommonLinks[link_id] = NULL;
+			break;
+		}
+		current_gobj->link_prev = prev_gobj;
+		last_gobj = current_gobj;
+		prev_gobj = current_gobj;
+		current_gobj = next_gobj;
+	}
+	if (visited >= 4096)
+	{
+		port_log("SSB64 rollback: repaired common link %u reason=%s capped head=%p old_tail=%p last=%p\n",
+			(unsigned)link_id,
+			reason,
+			(void*)gGCCommonLinks[link_id],
+			(void*)sGCCommonLinks[link_id],
+			(void*)last_gobj);
+		rollback_crash_log_external("SSB64 rollback: repaired common link %u reason=%s capped head=%p old_tail=%p last=%p\n",
+			(unsigned)link_id,
+			reason,
+			(void*)gGCCommonLinks[link_id],
+			(void*)sGCCommonLinks[link_id],
+			(void*)last_gobj);
+		if (last_gobj != NULL)
+		{
+			last_gobj->link_next = NULL;
+		}
+	}
+	if (sGCCommonLinks[link_id] != last_gobj)
+	{
+		port_log("SSB64 rollback: repaired common link %u reason=%s tail old=%p new=%p head=%p\n",
+			(unsigned)link_id,
+			reason,
+			(void*)sGCCommonLinks[link_id],
+			(void*)last_gobj,
+			(void*)gGCCommonLinks[link_id]);
+		rollback_crash_log_external("SSB64 rollback: repaired common link %u reason=%s tail old=%p new=%p head=%p\n",
+			(unsigned)link_id,
+			reason,
+			(void*)sGCCommonLinks[link_id],
+			(void*)last_gobj,
+			(void*)gGCCommonLinks[link_id]);
+		sGCCommonLinks[link_id] = last_gobj;
+	}
+}
+
+static sb32 gcForceUnlinkGObjFromActiveLinkForPort(GObj *gobj, u8 link_id, const char *reason)
+{
+	GObj *prev_gobj = NULL;
+	GObj *current_gobj;
+	u32 visited;
+
+	if ((gobj == NULL) || (link_id >= ARRAY_COUNT(gGCCommonLinks)))
+	{
+		return FALSE;
+	}
+	current_gobj = gGCCommonLinks[link_id];
+
+	for (visited = 0; (current_gobj != NULL) && (visited < 4096); visited++)
+	{
+		if (current_gobj == gobj)
+		{
+			GObj *next_gobj = (gobj->link_next == gobj) ? NULL : gobj->link_next;
+
+			port_log("SSB64 rollback: gcForceUnlinkGObjActiveForPort reason=%s gobj=%p id=%u object_link=%u active_link=%u prev=%p next=%p head=%p tail=%p\n",
+				reason,
+				(void*)gobj,
+				gobj->id,
+				(unsigned)gobj->link_id,
+				(unsigned)link_id,
+				(void*)gobj->link_prev,
+				(void*)gobj->link_next,
+				(void*)gGCCommonLinks[link_id],
+				(void*)sGCCommonLinks[link_id]);
+			rollback_crash_log_external("SSB64 rollback: gcForceUnlinkGObjActiveForPort reason=%s gobj=%p id=%u object_link=%u active_link=%u prev=%p next=%p head=%p tail=%p\n",
+				reason,
+				(void*)gobj,
+				gobj->id,
+				(unsigned)gobj->link_id,
+				(unsigned)link_id,
+				(void*)gobj->link_prev,
+				(void*)gobj->link_next,
+				(void*)gGCCommonLinks[link_id],
+				(void*)sGCCommonLinks[link_id]);
+
+			if (prev_gobj != NULL)
+			{
+				prev_gobj->link_next = next_gobj;
+			}
+			else gGCCommonLinks[link_id] = next_gobj;
+
+			if (next_gobj != NULL)
+			{
+				next_gobj->link_prev = prev_gobj;
+			}
+			else sGCCommonLinks[link_id] = prev_gobj;
+
+			gobj->link_next = NULL;
+			gobj->link_prev = NULL;
+			return TRUE;
+		}
+		if (current_gobj->link_next == current_gobj)
+		{
+			break;
+		}
+		prev_gobj = current_gobj;
+		current_gobj = current_gobj->link_next;
+	}
+
+	if (gGCCommonLinks[link_id] == gobj)
+	{
+		gGCCommonLinks[link_id] = NULL;
+	}
+	if (sGCCommonLinks[link_id] == gobj)
+	{
+		sGCCommonLinks[link_id] = NULL;
+	}
+	return FALSE;
+}
+
+static void gcForceUnlinkGObjActiveForPort(GObj *gobj, const char *reason)
+{
+	if ((gobj == NULL) || (gobj->link_id >= ARRAY_COUNT(gGCCommonLinks)))
+	{
+		return;
+	}
+	gcForceUnlinkGObjFromActiveLinkForPort(gobj, gobj->link_id, reason);
+	gobj->link_next = NULL;
+	gobj->link_prev = NULL;
+}
+
+static void gcForceUnlinkGObjAllActiveForPort(GObj *gobj, const char *reason)
+{
+	u32 link_id;
+	sb32 did_unlink = FALSE;
+
+	if (gobj == NULL)
+	{
+		return;
+	}
+	for (link_id = 0; link_id < ARRAY_COUNT(gGCCommonLinks); link_id++)
+	{
+		if (gcForceUnlinkGObjFromActiveLinkForPort(gobj, link_id, reason) != FALSE)
+		{
+			did_unlink = TRUE;
+		}
+	}
+	if (did_unlink != FALSE)
+	{
+		port_log("SSB64 rollback: gcForceUnlinkGObjAllActiveForPort complete reason=%s gobj=%p id=%u link_id=%u\n",
+			reason,
+			(void*)gobj,
+			gobj->id,
+			(unsigned)gobj->link_id);
+		rollback_crash_log_external("SSB64 rollback: gcForceUnlinkGObjAllActiveForPort complete reason=%s gobj=%p id=%u link_id=%u\n",
+			reason,
+			(void*)gobj,
+			gobj->id,
+			(unsigned)gobj->link_id);
+	}
+	gobj->link_next = NULL;
+	gobj->link_prev = NULL;
+}
+
+static sb32 gcDoesProcessBelongToParent(GObjProcess *gobjproc)
+{
+	GObj *parent_gobj = gobjproc->parent_gobj;
+	GObjProcess *current_gobjproc;
+	u32 visited;
+
+	if (parent_gobj == NULL)
+	{
+		return FALSE;
+	}
+	current_gobjproc = parent_gobj->gobjproc_head;
+	for (visited = 0; (current_gobjproc != NULL) && (visited < 4096); visited++)
+	{
+		if (current_gobjproc == gobjproc)
+		{
+			return TRUE;
+		}
+		if (current_gobjproc->link_next == current_gobjproc)
+		{
+			break;
+		}
+		current_gobjproc = current_gobjproc->link_next;
+	}
+	return FALSE;
+}
+#endif
 
 // 0x80007784
 void func_80007784(GObjProcess *gobjproc)
@@ -423,15 +926,78 @@ GObj* gcGetGObjSetNextAlloc(void)
 	{
 		return NULL;
 	}
+#ifdef PORT
+	if (gobj->link_next == gobj)
+	{
+		port_log("SSB64 rollback: gcGetGObjSetNextAlloc broke self-loop free-list gobj=%p id=%u link_id=%u\n",
+		         (void*)gobj, gobj->id, (unsigned)gobj->link_id);
+		rollback_crash_log_external("SSB64 rollback: gcGetGObjSetNextAlloc broke self-loop free-list gobj=%p id=%u link_id=%u\n",
+		         (void*)gobj, gobj->id, (unsigned)gobj->link_id);
+		sGCCommonHead = NULL;
+	}
+	else sGCCommonHead = gobj->link_next;
+#else
 	sGCCommonHead = gobj->link_next;
+#endif
 	sGCCommonsActiveNum++;
+#ifdef PORT
+	if ((gobj->link_next == gobj) || (gobj->link_prev == gobj) || (gcIsGObjLinkedAnyActiveForPort(gobj) != FALSE))
+	{
+		gcForceUnlinkGObjAllActiveForPort(gobj, "reuse-from-free-list");
+	}
+	gobj->link_next = NULL;
+	gobj->link_prev = NULL;
+#endif
 
 	return gobj;
 }
 
+#ifdef PORT
+static sb32 gcIsGObjInFreeList(GObj *gobj)
+{
+	GObj *free_gobj;
+	u32 visited;
+
+	if (gobj == NULL)
+	{
+		return FALSE;
+	}
+	free_gobj = sGCCommonHead;
+	for (visited = 0; (free_gobj != NULL) && (visited < 4096); visited++)
+	{
+		if (free_gobj == gobj)
+		{
+			return TRUE;
+		}
+		if (free_gobj->link_next == free_gobj)
+		{
+			break;
+		}
+		free_gobj = free_gobj->link_next;
+	}
+	return FALSE;
+}
+#endif
+
 // 0x800079A8
 void gcSetGObjPrevAlloc(GObj *gobj)
 {
+#ifdef PORT
+	if (gcIsGObjInFreeList(gobj) != FALSE)
+	{
+		port_log("SSB64 rollback: gcSetGObjPrevAlloc ignored duplicate free-list member gobj=%p id=%u link_id=%u\n",
+		         (void*)gobj, gobj->id, (unsigned)gobj->link_id);
+		return;
+	}
+	if (gcIsGObjLinkedAnyActiveForPort(gobj) != FALSE)
+	{
+		gcForceUnlinkGObjAllActiveForPort(gobj, "free-while-active");
+	}
+	gobj->link_prev = NULL;
+	gobj->dl_link_next = NULL;
+	gobj->dl_link_prev = NULL;
+	gobj->dl_link_id = ARRAY_COUNT(gGCCommonDLLinks);
+#endif
 	gobj->link_next = sGCCommonHead;
 	sGCCommonHead = gobj;
 	sGCCommonsActiveNum--;
@@ -440,6 +1006,71 @@ void gcSetGObjPrevAlloc(GObj *gobj)
 // 0x800079D4
 void gcLinkGObjAfter(GObj *this_gobj, GObj *link_gobj)
 {
+#ifdef PORT
+	if (this_gobj->link_id >= ARRAY_COUNT(gGCCommonLinks))
+	{
+		port_log("SSB64 rollback: gcLinkGObjAfter invalid link_id gobj=%p id=%u link_id=%u after=%p\n",
+		         (void*)this_gobj, this_gobj->id, (unsigned)this_gobj->link_id, (void*)link_gobj);
+		rollback_crash_log_external("SSB64 rollback: gcLinkGObjAfter invalid link_id gobj=%p id=%u link_id=%u after=%p\n",
+		         (void*)this_gobj, this_gobj->id, (unsigned)this_gobj->link_id, (void*)link_gobj);
+		this_gobj->link_next = NULL;
+		this_gobj->link_prev = NULL;
+		return;
+	}
+	if ((link_gobj == this_gobj) || (this_gobj->link_next == this_gobj) || (this_gobj->link_prev == this_gobj) || (gcIsGObjLinkedAnyActiveForPort(this_gobj) != FALSE))
+	{
+		port_log("SSB64 rollback: gcLinkGObjAfter scrubbing stale link new=%p id=%u link=%u after=%p prev=%p next=%p head=%p tail=%p\n",
+			(void*)this_gobj,
+			this_gobj->id,
+			(unsigned)this_gobj->link_id,
+			(void*)link_gobj,
+			(void*)this_gobj->link_prev,
+			(void*)this_gobj->link_next,
+			(void*)gGCCommonLinks[this_gobj->link_id],
+			(void*)sGCCommonLinks[this_gobj->link_id]);
+		rollback_crash_log_external("SSB64 rollback: gcLinkGObjAfter scrubbing stale link new=%p id=%u link=%u after=%p prev=%p next=%p head=%p tail=%p\n",
+			(void*)this_gobj,
+			this_gobj->id,
+			(unsigned)this_gobj->link_id,
+			(void*)link_gobj,
+			(void*)this_gobj->link_prev,
+			(void*)this_gobj->link_next,
+			(void*)gGCCommonLinks[this_gobj->link_id],
+			(void*)sGCCommonLinks[this_gobj->link_id]);
+		gcForceUnlinkGObjAllActiveForPort(this_gobj, "link-before-insert");
+		if (link_gobj == this_gobj)
+		{
+			link_gobj = NULL;
+		}
+	}
+	if ((link_gobj != NULL) && ((link_gobj->link_id != this_gobj->link_id) || (gcIsGObjLinkedActive(link_gobj) == FALSE)))
+	{
+		port_log("SSB64 rollback: gcLinkGObjAfter rejected cross-link anchor new=%p id=%u link=%u after=%p after_id=%u after_link=%u after_prev=%p after_next=%p head=%p tail=%p\n",
+			(void*)this_gobj,
+			this_gobj->id,
+			(unsigned)this_gobj->link_id,
+			(void*)link_gobj,
+			link_gobj->id,
+			(unsigned)link_gobj->link_id,
+			(void*)link_gobj->link_prev,
+			(void*)link_gobj->link_next,
+			(void*)gGCCommonLinks[this_gobj->link_id],
+			(void*)sGCCommonLinks[this_gobj->link_id]);
+		rollback_crash_log_external("SSB64 rollback: gcLinkGObjAfter rejected cross-link anchor new=%p id=%u link=%u after=%p after_id=%u after_link=%u after_prev=%p after_next=%p head=%p tail=%p\n",
+			(void*)this_gobj,
+			this_gobj->id,
+			(unsigned)this_gobj->link_id,
+			(void*)link_gobj,
+			link_gobj->id,
+			(unsigned)link_gobj->link_id,
+			(void*)link_gobj->link_prev,
+			(void*)link_gobj->link_next,
+			(void*)gGCCommonLinks[this_gobj->link_id],
+			(void*)sGCCommonLinks[this_gobj->link_id]);
+		link_gobj = NULL;
+		gcRepairCommonLinkTailForPort(this_gobj->link_id, "cross-link-anchor");
+	}
+#endif
 	this_gobj->link_prev = link_gobj;
 
 	if (link_gobj != NULL)
@@ -461,10 +1092,47 @@ void gcLinkGObjAfter(GObj *this_gobj, GObj *link_gobj)
 // 0x80007A3C
 void gcLinkGObjSPAfter(GObj *this_gobj)
 {
-	GObj *current_gobj = sGCCommonLinks[this_gobj->link_id];
+	GObj *current_gobj;
+#ifdef PORT
+	u32 visited = 0;
+
+	if ((this_gobj != NULL) && (this_gobj->link_id < ARRAY_COUNT(gGCCommonLinks)))
+	{
+		gcRepairCommonLinkTailForPort(this_gobj->link_id, "sp-after-before-walk");
+	}
+#endif
+
+	current_gobj = sGCCommonLinks[this_gobj->link_id];
 
 	while ((current_gobj != NULL) && (current_gobj->link_priority < this_gobj->link_priority))
 	{
+#ifdef PORT
+		if ((current_gobj->link_prev == current_gobj) || (++visited >= 4096))
+		{
+			port_log("SSB64 rollback: gcLinkGObjSPAfter broke corrupt prev walk new=%p id=%u link=%u pri=%u current=%p current_id=%u current_pri=%u prev=%p visited=%u\n",
+				(void*)this_gobj,
+				this_gobj->id,
+				(unsigned)this_gobj->link_id,
+				(unsigned)this_gobj->link_priority,
+				(void*)current_gobj,
+				(current_gobj != NULL) ? current_gobj->id : 0,
+				(current_gobj != NULL) ? (unsigned)current_gobj->link_priority : 0,
+				(current_gobj != NULL) ? (void*)current_gobj->link_prev : NULL,
+				(unsigned)visited);
+			rollback_crash_log_external("SSB64 rollback: gcLinkGObjSPAfter broke corrupt prev walk new=%p id=%u link=%u pri=%u current=%p current_id=%u current_pri=%u prev=%p visited=%u\n",
+				(void*)this_gobj,
+				this_gobj->id,
+				(unsigned)this_gobj->link_id,
+				(unsigned)this_gobj->link_priority,
+				(void*)current_gobj,
+				(current_gobj != NULL) ? current_gobj->id : 0,
+				(current_gobj != NULL) ? (unsigned)current_gobj->link_priority : 0,
+				(current_gobj != NULL) ? (void*)current_gobj->link_prev : NULL,
+				(unsigned)visited);
+			current_gobj = NULL;
+			break;
+		}
+#endif
 		current_gobj = current_gobj->link_prev;
 	}
 	gcLinkGObjAfter(this_gobj, current_gobj);
@@ -475,9 +1143,39 @@ void gcLinkGObjSPBefore(GObj *this_gobj)
 {
 	GObj *current_gobj = gGCCommonLinks[this_gobj->link_id];
 	GObj *found_gobj;
+#ifdef PORT
+	u32 visited = 0;
+#endif
 
 	while ((current_gobj != NULL) && (this_gobj->link_priority < current_gobj->link_priority))
 	{
+#ifdef PORT
+		if ((current_gobj->link_next == current_gobj) || (++visited >= 4096))
+		{
+			port_log("SSB64 rollback: gcLinkGObjSPBefore broke corrupt next walk new=%p id=%u link=%u pri=%u current=%p current_id=%u current_pri=%u next=%p visited=%u\n",
+				(void*)this_gobj,
+				this_gobj->id,
+				(unsigned)this_gobj->link_id,
+				(unsigned)this_gobj->link_priority,
+				(void*)current_gobj,
+				(current_gobj != NULL) ? current_gobj->id : 0,
+				(current_gobj != NULL) ? (unsigned)current_gobj->link_priority : 0,
+				(current_gobj != NULL) ? (void*)current_gobj->link_next : NULL,
+				(unsigned)visited);
+			rollback_crash_log_external("SSB64 rollback: gcLinkGObjSPBefore broke corrupt next walk new=%p id=%u link=%u pri=%u current=%p current_id=%u current_pri=%u next=%p visited=%u\n",
+				(void*)this_gobj,
+				this_gobj->id,
+				(unsigned)this_gobj->link_id,
+				(unsigned)this_gobj->link_priority,
+				(void*)current_gobj,
+				(current_gobj != NULL) ? current_gobj->id : 0,
+				(current_gobj != NULL) ? (unsigned)current_gobj->link_priority : 0,
+				(current_gobj != NULL) ? (void*)current_gobj->link_next : NULL,
+				(unsigned)visited);
+			current_gobj = NULL;
+			break;
+		}
+#endif
 		current_gobj = current_gobj->link_next;
 	}
 	if (current_gobj != NULL)
@@ -492,6 +1190,57 @@ void gcLinkGObjSPBefore(GObj *this_gobj)
 // 0x80007B30
 void gcRemoveGObjFromLinkedList(GObj *this_gobj)
 {
+#ifdef PORT
+	GObj *prev_gobj = NULL;
+	GObj *current_gobj;
+	u32 visited;
+
+	if (this_gobj->link_id >= ARRAY_COUNT(gGCCommonLinks))
+	{
+		port_log("SSB64 rollback: gcRemoveGObjFromLinkedList invalid link_id gobj=%p id=%u link_id=%u\n",
+		         (void*)this_gobj, this_gobj->id, (unsigned)this_gobj->link_id);
+		this_gobj->link_next = NULL;
+		this_gobj->link_prev = NULL;
+		return;
+	}
+	current_gobj = gGCCommonLinks[this_gobj->link_id];
+
+	for (visited = 0; (current_gobj != NULL) && (visited < 4096); visited++)
+	{
+		if (current_gobj == this_gobj)
+		{
+			GObj *next_gobj = (this_gobj->link_next == this_gobj) ? NULL : this_gobj->link_next;
+
+			if (prev_gobj != NULL)
+			{
+				prev_gobj->link_next = next_gobj;
+			}
+			else gGCCommonLinks[this_gobj->link_id] = next_gobj;
+
+			if (next_gobj != NULL)
+			{
+				next_gobj->link_prev = prev_gobj;
+			}
+			else sGCCommonLinks[this_gobj->link_id] = prev_gobj;
+
+			this_gobj->link_next = NULL;
+			this_gobj->link_prev = NULL;
+			return;
+		}
+		if (current_gobj->link_next == current_gobj)
+		{
+			break;
+		}
+		prev_gobj = current_gobj;
+		current_gobj = current_gobj->link_next;
+	}
+	port_log("SSB64 rollback: gcRemoveGObjFromLinkedList skipped unlinked gobj=%p id=%u link_id=%u next=%p prev=%p\n",
+	         (void*)this_gobj, this_gobj->id, (unsigned)this_gobj->link_id,
+	         (void*)this_gobj->link_next, (void*)this_gobj->link_prev);
+	this_gobj->link_next = NULL;
+	this_gobj->link_prev = NULL;
+	return;
+#endif
 	if (this_gobj->link_prev != NULL)
 	{
 		this_gobj->link_prev->link_next = this_gobj->link_next;
@@ -694,6 +1443,27 @@ DObj* gcGetDObjSetNextAlloc(void)
 {
 	DObj *dobj;
 
+#ifdef PORT
+	while ((sGCDrawHead != NULL) && (gcPortIsDObjInActiveTree(sGCDrawHead) != FALSE))
+	{
+		DObj *skipped_dobj = sGCDrawHead;
+
+		if (rollback_crash_log_is_active() != 0)
+		{
+			rollback_crash_log_external("DOBJ alloc skip-active d=%p next=%p pg=%p par=%p ch=%p\n",
+				(void*)skipped_dobj,
+				(void*)skipped_dobj->alloc_free,
+				(void*)skipped_dobj->parent_gobj,
+				(void*)skipped_dobj->parent,
+				(void*)skipped_dobj->child);
+		}
+		sGCDrawHead = skipped_dobj->alloc_free;
+		if (sGCDrawHead == skipped_dobj)
+		{
+			sGCDrawHead = NULL;
+		}
+	}
+#endif
 	if (sGCDrawHead == NULL)
 	{
 		sGCDrawHead = syTaskmanMalloc(sGCDrawSize, 0x8);
@@ -795,11 +1565,34 @@ GObjProcess* gcAddGObjProcess(GObj *gobj, void (*proc)(GObj*), u8 kind, u32 prio
 	}
 	gobjproc = gcGetGObjProcess();
 
+#ifdef PORT
+	if (priority >= ARRAY_COUNT(sGCProcessQueue))
+	{
+		port_log("SSB64 rollback: gcAddGObjProcess clamped bad priority gobj=%p id=%u kind=%u obj_kind=%u proc=%p proc_kind=%u priority=%u\n",
+		         (void*)gobj,
+		         (gobj != NULL) ? gobj->id : 0,
+		         (gobj != NULL) ? (unsigned)gobj->link_id : 0,
+		         (gobj != NULL) ? (unsigned)gobj->obj_kind : 0,
+		         (void*)proc,
+		         (unsigned)kind,
+		         (unsigned)priority);
+		rollback_crash_log_external("SSB64 rollback: gcAddGObjProcess clamped bad priority gobj=%p id=%u link_id=%u obj_kind=%u proc=%p proc_kind=%u priority=%u\n",
+		         (void*)gobj,
+		         (gobj != NULL) ? gobj->id : 0,
+		         (gobj != NULL) ? (unsigned)gobj->link_id : 0,
+		         (gobj != NULL) ? (unsigned)gobj->obj_kind : 0,
+		         (void*)proc,
+		         (unsigned)kind,
+		         (unsigned)priority);
+		priority = ARRAY_COUNT(sGCProcessQueue) - 1;
+	}
+#else
 	if (priority >= 6)
 	{
 		syDebugPrintf("om : GObjProcess's priority is bad value\n");
 		while (TRUE);
 	}
+#endif
 	gobjproc->priority = priority;
 	gobjproc->kind = kind;
 	gobjproc->is_paused = FALSE;
@@ -860,11 +1653,36 @@ GObjProcess* unref_80008304(GObj *gobj, void (*proc)(GObj*), u32 pri, s32 thread
 	}
 	gobjproc = gcGetGObjProcess();
 
+#ifdef PORT
+	if (pri >= ARRAY_COUNT(sGCProcessQueue))
+	{
+		port_log("SSB64 rollback: unref_80008304 clamped bad priority gobj=%p id=%u link_id=%u obj_kind=%u proc=%p thread_id=%d stack=%u priority=%u\n",
+		         (void*)gobj,
+		         (gobj != NULL) ? gobj->id : 0,
+		         (gobj != NULL) ? (unsigned)gobj->link_id : 0,
+		         (gobj != NULL) ? (unsigned)gobj->obj_kind : 0,
+		         (void*)proc,
+		         thread_id,
+		         (unsigned)stack_size,
+		         (unsigned)pri);
+		rollback_crash_log_external("SSB64 rollback: unref_80008304 clamped bad priority gobj=%p id=%u link_id=%u obj_kind=%u proc=%p thread_id=%d stack=%u priority=%u\n",
+		         (void*)gobj,
+		         (gobj != NULL) ? gobj->id : 0,
+		         (gobj != NULL) ? (unsigned)gobj->link_id : 0,
+		         (gobj != NULL) ? (unsigned)gobj->obj_kind : 0,
+		         (void*)proc,
+		         thread_id,
+		         (unsigned)stack_size,
+		         (unsigned)pri);
+		pri = ARRAY_COUNT(sGCProcessQueue) - 1;
+	}
+#else
 	if (pri >= 6)
 	{
 		syDebugPrintf("om : GObjProcess's priority is bad value\n");
 		while (TRUE);
 	}
+#endif
 
 	gobjproc->priority = pri;
 	gobjproc->is_paused = FALSE;
@@ -908,13 +1726,33 @@ void gcEndGObjProcess(GObjProcess *gobjproc)
 	{
 		sGCRunStatus = 1;
 
-		if (gGCCurrentProcess->kind == nGCProcessKindThread)
+		if ((gGCCurrentProcess != NULL) && (gGCCurrentProcess->kind == nGCProcessKindThread))
 		{
 			gcSleepCurrentGObjThread(1);
 		}
 		return;
 	}
 
+#ifdef PORT
+	if (gcIsGObjProcessInFreeList(gobjproc) != FALSE)
+	{
+		port_log("SSB64 rollback: gcEndGObjProcess ignored already-free proc=%p parent=%p\n",
+		         (void*)gobjproc, (void*)gobjproc->parent_gobj);
+		return;
+	}
+	if ((gobjproc != gGCCurrentProcess) && (gcDoesProcessBelongToParent(gobjproc) == FALSE))
+	{
+		port_log("SSB64 rollback: gcEndGObjProcess retiring unowned proc=%p parent=%p next=%p prev=%p\n",
+		         (void*)gobjproc, (void*)gobjproc->parent_gobj,
+		         (void*)gobjproc->link_next, (void*)gobjproc->link_prev);
+		gcUnlinkGObjProcessFromPriorityQueueRobust(gobjproc);
+		gobjproc->parent_gobj = NULL;
+		gobjproc->link_next = NULL;
+		gobjproc->link_prev = NULL;
+		gcSetGObjProcessPrevAlloc(gobjproc);
+		return;
+	}
+#endif
 	if (sGCProcessFunction != NULL)
 	{
 		sGCProcessFunction(gobjproc);
@@ -1494,9 +2332,57 @@ void gcEjectDObj(DObj *dobj)
 	s32 i;
 	AObj *current_aobj, *next_aobj;
 	MObj *current_mobj, *next_mobj;
+#ifdef PORT
+	u32 child_eject_count = 0;
+	u32 aobj_eject_count;
+	u32 mobj_eject_count;
+	u32 mobj_aobj_eject_count;
+#endif
 
 	while (dobj->child != NULL)
 	{
+#ifdef PORT
+		DObj *child_dobj = dobj->child;
+
+		if ((++child_eject_count > 512) || (child_dobj == dobj))
+		{
+			port_log("SSB64 rollback: gcEjectDObj child loop capped dobj=%p child=%p parent=%p parent_gobj=%p\n",
+			         (void*)dobj,
+			         (void*)child_dobj,
+			         (void*)dobj->parent,
+			         (void*)dobj->parent_gobj);
+			if (rollback_crash_log_is_active() != 0)
+			{
+				rollback_crash_log_external("DOBJ eject child-cap d=%p ch=%p par=%p pg=%p\n",
+				                            (void*)dobj,
+				                            (void*)child_dobj,
+				                            (void*)dobj->parent,
+				                            (void*)dobj->parent_gobj);
+			}
+			dobj->child = NULL;
+			break;
+		}
+		if (child_dobj->parent != dobj)
+		{
+			port_log("SSB64 rollback: gcEjectDObj child parent mismatch dobj=%p child=%p child_parent=%p parent_gobj=%p\n",
+			         (void*)dobj,
+			         (void*)child_dobj,
+			         (void*)child_dobj->parent,
+			         (void*)child_dobj->parent_gobj);
+			if (rollback_crash_log_is_active() != 0)
+			{
+				rollback_crash_log_external("DOBJ eject child-par d=%p ch=%p cpar=%p cpg=%p\n",
+				                            (void*)dobj,
+				                            (void*)child_dobj,
+				                            (void*)child_dobj->parent,
+				                            (void*)child_dobj->parent_gobj);
+			}
+			dobj->child = child_dobj->sib_next;
+			child_dobj->sib_next = NULL;
+			child_dobj->sib_prev = NULL;
+			continue;
+		}
+#endif
 		gcEjectDObj(dobj->child);
 	}
 	if (dobj->parent == (DObj*)1)
@@ -1536,28 +2422,90 @@ void gcEjectDObj(DObj *dobj)
 	}
 	current_aobj = dobj->aobj;
 
+#ifdef PORT
+	aobj_eject_count = 0;
+#endif
 	while (current_aobj != NULL)
 	{
+#ifdef PORT
+		if ((++aobj_eject_count > 512) || (current_aobj == current_aobj->next))
+		{
+			port_log("SSB64 rollback: gcEjectDObj aobj loop capped dobj=%p aobj=%p next=%p parent_gobj=%p\n",
+			         (void*)dobj,
+			         (void*)current_aobj,
+			         (void*)current_aobj->next,
+			         (void*)dobj->parent_gobj);
+			rollback_crash_log_external("DOBJ eject aobj-cap d=%p a=%p an=%p pg=%p\n",
+			                            (void*)dobj,
+			                            (void*)current_aobj,
+			                            (void*)current_aobj->next,
+			                            (void*)dobj->parent_gobj);
+			break;
+		}
+#endif
 		next_aobj = current_aobj->next;
 		gcSetAObjPrevAlloc(current_aobj);
 		current_aobj = next_aobj;
 	}
+	dobj->aobj = NULL;
 	current_mobj = dobj->mobj;
 
+#ifdef PORT
+	mobj_eject_count = 0;
+#endif
 	while (current_mobj != NULL)
 	{
+#ifdef PORT
+		if ((++mobj_eject_count > 256) || (current_mobj == current_mobj->next))
+		{
+			port_log("SSB64 rollback: gcEjectDObj mobj loop capped dobj=%p mobj=%p next=%p parent_gobj=%p\n",
+			         (void*)dobj,
+			         (void*)current_mobj,
+			         (void*)current_mobj->next,
+			         (void*)dobj->parent_gobj);
+			rollback_crash_log_external("DOBJ eject mobj-cap d=%p m=%p mn=%p pg=%p\n",
+			                            (void*)dobj,
+			                            (void*)current_mobj,
+			                            (void*)current_mobj->next,
+			                            (void*)dobj->parent_gobj);
+			break;
+		}
+#endif
 		current_aobj = current_mobj->aobj;
 
+#ifdef PORT
+		mobj_aobj_eject_count = 0;
+#endif
 		while (current_aobj != NULL)
 		{
+#ifdef PORT
+			if ((++mobj_aobj_eject_count > 512) || (current_aobj == current_aobj->next))
+			{
+				port_log("SSB64 rollback: gcEjectDObj mobj aobj loop capped dobj=%p mobj=%p aobj=%p next=%p parent_gobj=%p\n",
+				         (void*)dobj,
+				         (void*)current_mobj,
+				         (void*)current_aobj,
+				         (void*)current_aobj->next,
+				         (void*)dobj->parent_gobj);
+				rollback_crash_log_external("DOBJ eject maobj-cap d=%p m=%p a=%p an=%p pg=%p\n",
+				                            (void*)dobj,
+				                            (void*)current_mobj,
+				                            (void*)current_aobj,
+				                            (void*)current_aobj->next,
+				                            (void*)dobj->parent_gobj);
+				break;
+			}
+#endif
 			next_aobj = current_aobj->next;
 			gcSetAObjPrevAlloc(current_aobj);
 			current_aobj = next_aobj;
 		}
+		current_mobj->aobj = NULL;
 		next_mobj = current_mobj->next;
 		gcSetMObjPrevAlloc(current_mobj);
 		current_mobj = next_mobj;
 	}
+	dobj->mobj = NULL;
 
 	gcSetDObjPrevAlloc(dobj);
 }
@@ -1722,6 +2670,8 @@ GObj* gcInitGObjCommon(u32 id, void (*func_run)(GObj*), u8 link, u32 priority)
 	new_gobj->id = id;
 	new_gobj->link_id = link;
 	new_gobj->link_priority = priority;
+	new_gobj->link_next = NULL;
+	new_gobj->link_prev = NULL;
 	new_gobj->func_run = func_run;
 	new_gobj->gobjproc_head = NULL;
 	new_gobj->gobjproc_tail = NULL;
@@ -1732,6 +2682,8 @@ GObj* gcInitGObjCommon(u32 id, void (*func_run)(GObj*), u8 link, u32 priority)
 	new_gobj->obj = NULL;
 
 	new_gobj->dl_link_id = ARRAY_COUNT(gGCCommonDLLinks);
+	new_gobj->dl_link_next = NULL;
+	new_gobj->dl_link_prev = NULL;
 	new_gobj->anim_frame = 0.0F;
 	new_gobj->func_anim = NULL;
 	new_gobj->user_data.p = NULL;
@@ -1795,14 +2747,6 @@ GObj* gcMakeGObjBefore(u32 id, void (*func_run)(GObj*), GObj *link_gobj)
 	return new_gobj;
 }
 
-// 0x80009A84
-/* PORT: 0xFE is a sentinel written into obj_kind after a successful eject.
- * Decomp sets obj_kind to {0,1,2,3} (None/DObj/SObj/CObj); gcInitGObjCommon
- * resets it to 0 on every re-alloc (see line ~1719), so a live gobj can
- * never legitimately observe 0xFE. Detecting it tells us the caller is
- * double-ejecting a freed gobj — which corrupts the free list and
- * surfaces later as a zombie pointer deref. */
-#define GOBJ_PORT_EJECTED_SENTINEL 0xFE
 void gcEjectGObj(GObj *gobj)
 {
 	if ((gobj == NULL) || (gobj == gGCCurrentCommon))
@@ -1811,20 +2755,16 @@ void gcEjectGObj(GObj *gobj)
 		return;
 	}
 
-	/* PORT: guard against double-eject. If we see the sentinel, the gobj
-	 * is already on the free list. Walking the list again would remove a
-	 * different gobj from its linked list (stale link_prev/link_next) and
-	 * push this gobj onto the free list a second time. Log loudly and
-	 * bail so the game stays alive long enough to diagnose the caller. */
-	if (gobj->obj_kind == GOBJ_PORT_EJECTED_SENTINEL) {
-		port_log("SSB64: gcEjectGObj DOUBLE-EJECT DETECTED gobj=%p id=%u "
-		         "link_id=%u dl_link_id=%u link_prev=%p link_next=%p — bailing\n",
-		         (void*)gobj, gobj->id,
+#ifdef PORT
+	if (gcIsGObjInFreeList(gobj) != FALSE)
+	{
+		port_log("SSB64 rollback: gcEjectGObj ignored already-free gobj=%p id=%u kind=%u link_id=%u dl_link_id=%u free_next=%p obj=%p\n",
+		         (void*)gobj, gobj->id, (unsigned)gobj->obj_kind,
 		         (unsigned)gobj->link_id, (unsigned)gobj->dl_link_id,
-		         (void*)gobj->link_prev, (void*)gobj->link_next);
+		         (void*)gobj->link_next, gobj->obj);
 		return;
 	}
-
+#endif
 	/* PORT crash-diag: log eject so we can correlate with a later crash. */
 	port_log("SSB64: gcEjectGObj ENTER gobj=%p id=%u kind=%u link_id=%u dl_link_id=%u "
 	         "gpr_head=%p obj=%p link_next=%p link_prev=%p\n",
@@ -1834,6 +2774,15 @@ void gcEjectGObj(GObj *gobj)
 	         (void*)gobj->link_next, (void*)gobj->link_prev);
 
 	gcEndProcessAll(gobj);
+#ifdef PORT
+	if ((gobj->gobjproc_head != NULL) || (gobj->gobjproc_tail != NULL))
+	{
+		port_log("SSB64 rollback: gcEjectGObj forced proc clear gobj=%p head=%p tail=%p\n",
+		         (void*)gobj, (void*)gobj->gobjproc_head, (void*)gobj->gobjproc_tail);
+		gobj->gobjproc_head = NULL;
+		gobj->gobjproc_tail = NULL;
+	}
+#endif
 
 	switch (gobj->obj_kind)
 	{
@@ -1849,10 +2798,6 @@ void gcEjectGObj(GObj *gobj)
 
 	gcRemoveGObjFromLinkedList(gobj);
 	gcSetGObjPrevAlloc(gobj);
-
-	/* PORT: stamp sentinel AFTER the gobj is safely on the free list so
-	 * any subsequent eject attempt is detected above. */
-	gobj->obj_kind = GOBJ_PORT_EJECTED_SENTINEL;
 
 	port_log("SSB64: gcEjectGObj EXIT gobj=%p\n", (void*)gobj);
 }
@@ -2143,6 +3088,9 @@ void gcDrawAll(void)
 	s32 i;
 	s32 frame_count;
 	GObj *gobj;
+#ifdef PORT
+	u32 visited = 0;
+#endif
 
 	gGCCurrentCamera = NULL;
 	gGCCurrentDisplay = NULL;
@@ -2155,6 +3103,43 @@ void gcDrawAll(void)
 
 	while (gobj != NULL)
 	{
+#ifdef PORT
+		if (++visited > 4096)
+		{
+			port_log("SSB64 rollback: gcDrawAll DL traversal limit gobj=%p id=%u dl_link_id=%u next=%p prev=%p\n",
+			         (void*)gobj, gobj->id, (unsigned)gobj->dl_link_id,
+			         (void*)gobj->dl_link_next, (void*)gobj->dl_link_prev);
+			break;
+		}
+		if (gobj->dl_link_next == gobj)
+		{
+			port_log("SSB64 rollback: gcDrawAll DL self-loop gobj=%p id=%u dl_link_id=%u prev=%p\n",
+			         (void*)gobj, gobj->id, (unsigned)gobj->dl_link_id,
+			         (void*)gobj->dl_link_prev);
+			gobj->dl_link_next = NULL;
+			break;
+		}
+		if (gcIsGObjInFreeList(gobj) != FALSE)
+		{
+			port_log("SSB64 rollback: gcDrawAll hit free-list gobj=%p id=%u dl_link_id=%u next=%p prev=%p free_next=%p\n",
+			         (void*)gobj, gobj->id, (unsigned)gobj->dl_link_id,
+			         (void*)gobj->dl_link_next, (void*)gobj->dl_link_prev,
+			         (void*)gobj->link_next);
+			if (gobj->dl_link_prev != NULL)
+			{
+				gobj->dl_link_prev->dl_link_next = NULL;
+				sGCCommonDLLinks[gobj->dl_link_id] = gobj->dl_link_prev;
+			}
+			else
+			{
+				gGCCommonDLLinks[gobj->dl_link_id] = NULL;
+				sGCCommonDLLinks[gobj->dl_link_id] = NULL;
+			}
+			gobj->dl_link_next = NULL;
+			gobj->dl_link_prev = NULL;
+			break;
+		}
+#endif
 		if (!(gobj->flags & GOBJ_FLAG_HIDDEN))
 		{
 			dGCCurrentStatus = nGCStatusCapturing;
@@ -2172,16 +3157,38 @@ void gcDrawAll(void)
 GObj* gcRunGObj(GObj *gobj)
 {
 	GObj *next_gobj;
+#ifdef PORT
+	GObj *pre_run_next_gobj;
+#endif
 
 	dGCCurrentStatus = nGCStatusRunning;
 	gGCCurrentCommon = gobj;
+#ifdef PORT
+	pre_run_next_gobj = gobj->link_next;
+	port_watchdog_note_gc_context(1, gobj, gobj->id, gobj->obj_kind, (const void*)gobj->func_run, NULL, 0, 0);
+#endif
 
 	gobj->func_run(gobj);
 
 	next_gobj = gobj->link_next;
+#ifdef PORT
+	if (gcIsGObjInFreeList(gobj) != FALSE)
+	{
+		port_log("SSB64 rollback: gcRunGObj self-freed gobj=%p id=%u link_id=%u free_next=%p pre_next=%p\n",
+		         (void*)gobj, gobj->id, (unsigned)gobj->link_id,
+		         (void*)next_gobj, (void*)pre_run_next_gobj);
+		rollback_crash_log_external("RUN free g=%p id=%u l=%u fn=%p free_next=%p pre_next=%p\n",
+		                            (void*)gobj, gobj->id, (unsigned)gobj->link_id,
+		                            (const void*)gobj->func_run, (void*)next_gobj, (void*)pre_run_next_gobj);
+		next_gobj = pre_run_next_gobj;
+	}
+#endif
 
 	gGCCurrentCommon = NULL;
 	dGCCurrentStatus = nGCStatusSystem;
+#ifdef PORT
+	port_watchdog_note_gc_context(0, NULL, 0, 0, NULL, NULL, 0, 0);
+#endif
 
 	switch (sGCRunStatus)
 	{
@@ -2205,9 +3212,63 @@ GObjProcess* gcRunGObjProcess(GObjProcess *gobjproc)
 {
 	GObjProcess *next_gobjproc;
 
+#ifdef PORT
+	next_gobjproc = gobjproc->priority_next;
+	if (gcIsGObjProcessInFreeList(gobjproc) != FALSE)
+	{
+		port_log("SSB64 rollback: gcRunGObjProcess skipping queued free proc=%p parent=%p next=%p\n",
+		         (void*)gobjproc, (void*)gobjproc->parent_gobj, (void*)next_gobjproc);
+		gcUnlinkGObjProcessFromPriorityQueueRobust(gobjproc);
+		return next_gobjproc;
+	}
+	if ((gcIsGObjLinkedActive(gobjproc->parent_gobj) == FALSE) || (gcDoesProcessBelongToParent(gobjproc) == FALSE))
+	{
+		GObj *parent_gobj = gobjproc->parent_gobj;
+
+		port_log("SSB64 rollback: gcRunGObjProcess retiring zombie proc=%p parent=%p id=%u kind=%u link_id=%u obj=%p head=%p next=%p\n",
+		         (void*)gobjproc, (void*)parent_gobj,
+		         (parent_gobj != NULL) ? parent_gobj->id : 0,
+		         (parent_gobj != NULL) ? parent_gobj->obj_kind : 0,
+		         (parent_gobj != NULL) ? parent_gobj->link_id : 0,
+		         (parent_gobj != NULL) ? parent_gobj->obj : NULL,
+		         (parent_gobj != NULL) ? parent_gobj->gobjproc_head : NULL,
+		         (void*)next_gobjproc);
+		gcUnlinkGObjProcessFromPriorityQueueRobust(gobjproc);
+		if (parent_gobj != NULL)
+		{
+			if (parent_gobj->gobjproc_head == gobjproc)
+			{
+				parent_gobj->gobjproc_head = gobjproc->link_next;
+			}
+			if (parent_gobj->gobjproc_tail == gobjproc)
+			{
+				parent_gobj->gobjproc_tail = gobjproc->link_prev;
+			}
+		}
+		gobjproc->parent_gobj = NULL;
+		gobjproc->link_next = NULL;
+		gobjproc->link_prev = NULL;
+		if (gcIsGObjProcessInFreeList(gobjproc) == FALSE)
+		{
+			gcSetGObjProcessPrevAlloc(gobjproc);
+		}
+		return next_gobjproc;
+	}
+#endif
 	dGCCurrentStatus = nGCStatusProcessing;
 	gGCCurrentCommon = gobjproc->parent_gobj;
 	gGCCurrentProcess = gobjproc;
+#ifdef PORT
+	port_watchdog_note_gc_context(
+		(gobjproc->kind == nGCProcessKindThread) ? 3 : 2,
+		gobjproc->parent_gobj,
+		(gobjproc->parent_gobj != NULL) ? gobjproc->parent_gobj->id : 0,
+		(gobjproc->parent_gobj != NULL) ? gobjproc->parent_gobj->obj_kind : 0,
+		(gobjproc->kind == nGCProcessKindFunc) ? (const void*)gobjproc->exec.func : NULL,
+		gobjproc,
+		gobjproc->kind,
+		gobjproc->priority);
+#endif
 
 	switch (gobjproc->kind)
 	{
@@ -2234,6 +3295,9 @@ GObjProcess* gcRunGObjProcess(GObjProcess *gobjproc)
 	gGCCurrentCommon = NULL;
 	gGCCurrentProcess = NULL;
 	dGCCurrentStatus = nGCStatusSystem;
+#ifdef PORT
+	port_watchdog_note_gc_context(0, NULL, 0, 0, NULL, NULL, 0, 0);
+#endif
 
 	switch (sGCRunStatus)
 	{
@@ -2268,6 +3332,9 @@ void gcRunAll(void)
 	s32 i;
 	GObj *gobj;
 	GObjProcess *gobjproc;
+#ifdef PORT
+	u32 visited;
+#endif
 
 	sGCRunStatus = nGCRunStatusDefault;
 	gGCCurrentCommon = NULL;
@@ -2276,9 +3343,47 @@ void gcRunAll(void)
 	for (i = 0; i < ARRAY_COUNT(gGCCommonLinks); i++)
 	{
 		gobj = gGCCommonLinks[i];
+#ifdef PORT
+		visited = 0;
+#endif
 
 		while (gobj != NULL)
 		{
+#ifdef PORT
+			if (++visited > 4096)
+			{
+				port_log("SSB64 rollback: gcRunAll common traversal limit link=%d gobj=%p id=%u next=%p prev=%p\n",
+				         i, (void*)gobj, gobj->id,
+				         (void*)gobj->link_next, (void*)gobj->link_prev);
+				break;
+			}
+			if (gobj->link_next == gobj)
+			{
+				port_log("SSB64 rollback: gcRunAll common self-loop link=%d gobj=%p id=%u prev=%p\n",
+				         i, (void*)gobj, gobj->id, (void*)gobj->link_prev);
+				gobj->link_next = NULL;
+				break;
+			}
+			if (gcIsGObjInFreeList(gobj) != FALSE)
+			{
+				port_log("SSB64 rollback: gcRunAll hit free-list common link=%d gobj=%p id=%u next=%p prev=%p\n",
+				         i, (void*)gobj, gobj->id,
+				         (void*)gobj->link_next, (void*)gobj->link_prev);
+				if (gobj->link_prev != NULL)
+				{
+					gobj->link_prev->link_next = NULL;
+					sGCCommonLinks[i] = gobj->link_prev;
+				}
+				else
+				{
+					gGCCommonLinks[i] = NULL;
+					sGCCommonLinks[i] = NULL;
+				}
+				gobj->link_next = NULL;
+				gobj->link_prev = NULL;
+				break;
+			}
+#endif
 			if (!(gobj->flags & GOBJ_FLAG_NORUN) && (gobj->func_run != NULL))
 			{
 				gobj = gcRunGObj(gobj);
@@ -2289,9 +3394,29 @@ void gcRunAll(void)
 	for (i = ARRAY_COUNT(sGCProcessQueue) - 1; i >= 0; i--)
 	{
 		gobjproc = sGCProcessQueue[i];
+#ifdef PORT
+		visited = 0;
+#endif
 
 		while (gobjproc != NULL)
 		{
+#ifdef PORT
+			if (++visited > 4096)
+			{
+				port_log("SSB64 rollback: gcRunAll process traversal limit priority=%d proc=%p parent=%p next=%p prev=%p\n",
+				         i, (void*)gobjproc, (void*)gobjproc->parent_gobj,
+				         (void*)gobjproc->priority_next, (void*)gobjproc->priority_prev);
+				break;
+			}
+			if (gobjproc->priority_next == gobjproc)
+			{
+				port_log("SSB64 rollback: gcRunAll process self-loop priority=%d proc=%p parent=%p prev=%p\n",
+				         i, (void*)gobjproc, (void*)gobjproc->parent_gobj,
+				         (void*)gobjproc->priority_prev);
+				gobjproc->priority_next = NULL;
+				break;
+			}
+#endif
 			if (gobjproc->is_paused == FALSE)
 			{
 				gobjproc = gcRunGObjProcess(gobjproc);
@@ -2306,6 +3431,33 @@ void gcSetupObjman(GCSetup *setup)
 {
 	s32 i;
 
+#ifdef PORT
+	gPortRollbackGCSetup = *setup;
+	gPortRollbackGObjThreadsPool = setup->gobjthreads;
+	gPortRollbackGObjThreadsNum = setup->gobjthreads_num;
+	gPortRollbackGObjThreadStacksPool = setup->gobjthreadstacks;
+	gPortRollbackGObjThreadStacksNum = setup->gobjthreadstacks_num;
+	gPortRollbackGObjProcessesPool = setup->gobjprocs;
+	gPortRollbackGObjProcessesNum = setup->gobjprocs_num;
+	gPortRollbackGObjsPool = setup->gobjs;
+	gPortRollbackGObjsNum = setup->gobjs_num;
+	gPortRollbackGObjSize = setup->gobj_size;
+	gPortRollbackXObjsPool = setup->xobjs;
+	gPortRollbackXObjsNum = setup->xobjs_num;
+	gPortRollbackAObjsPool = setup->aobjs;
+	gPortRollbackAObjsNum = setup->aobjs_num;
+	gPortRollbackMObjsPool = setup->mobjs;
+	gPortRollbackMObjsNum = setup->mobjs_num;
+	gPortRollbackDObjsPool = setup->dobjs;
+	gPortRollbackDObjsNum = setup->dobjs_num;
+	gPortRollbackDObjSize = setup->dobj_size;
+	gPortRollbackSObjsPool = setup->sobjs;
+	gPortRollbackSObjsNum = setup->sobjs_num;
+	gPortRollbackSObjSize = setup->sobj_size;
+	gPortRollbackCObjsPool = setup->cameras;
+	gPortRollbackCObjsNum = setup->cobjs_num;
+	gPortRollbackCObjSize = setup->cobj_size;
+#endif
 	sGCThreadStackSize = setup->gobjthreadstack_size;
 	sUnkUnusedSetup = setup->unk_gcsetup_0x14;
 

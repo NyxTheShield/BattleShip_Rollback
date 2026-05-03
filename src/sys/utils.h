@@ -14,10 +14,17 @@ extern f32 syUtilsCot(f32 x);
 extern f32 __sinf(f32);
 extern f32 __cosf(f32);
 
+extern void syUtilsSetRandomSeed(s32 seed);
+extern s32 syUtilsRandSeed(void);
 extern void syUtilsSetRandomSeedPtr(s32 *seedptr);
 extern u16 syUtilsRandUShort(void);
 extern f32 syUtilsRandFloat(void);
 extern s32 syUtilsRandIntRange(s32 range); // Does this actually return u32? Found a function that needs to cast this to s32, and assigning to a variable first would bump the stack
+extern void syUtilsSetVisualRandomSeed(s32 seed);
+extern s32 syUtilsVisualRandSeed(void);
+extern u16 syUtilsRandVisualUShort(void);
+extern f32 syUtilsRandVisualFloat(void);
+extern s32 syUtilsRandVisualIntRange(s32 range);
 extern u8 syUtilsRandTimeUChar(void);
 extern f32 syUtilsRandTimeFloat(void);
 extern s32 syUtilsRandTimeUCharRange(s32 range);

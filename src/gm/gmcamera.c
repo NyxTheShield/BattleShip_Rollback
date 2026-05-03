@@ -7,6 +7,10 @@
 #include <sys/debug.h>
 // #include <sys/taskman.h>
 
+#ifdef PORT
+extern void rollback_crash_log_external(const char *fmt, ...);
+#endif
+
 // // // // // // // // // // // //
 //                               //
 //       INITIALIZED DATA        //
@@ -257,6 +261,9 @@ void gmCameraUpdateInterests(Vec3f *vec, f32 *hz, f32 *vt)
     f32 gm_right;
     f32 pos_right;
     GObj *weapon_gobj;
+    GObj *next_weapon_gobj;
+    u32 weapon_visited;
+    s32 weapon_valid;
     s32 lr;
     Vec3f weapon_pos;
 
@@ -401,9 +408,47 @@ void gmCameraUpdateInterests(Vec3f *vec, f32 *hz, f32 *vt)
         }
         weapon_gobj = gGCCommonLinks[nGCCommonLinkIDWeapon];
 
+        weapon_visited = 0;
+
         while (weapon_gobj != NULL)
         {
+            if (weapon_visited++ >= 4096)
+            {
+#ifdef PORT
+                rollback_crash_log_external("SSB64 rollback camera: broke weapon interest walk after cap head=%p current=%p\n",
+                    (void*)gGCCommonLinks[nGCCommonLinkIDWeapon],
+                    (void*)weapon_gobj);
+#endif
+                break;
+            }
+
+            next_weapon_gobj = weapon_gobj->link_next;
             wp = wpGetStruct(weapon_gobj);
+            weapon_valid = ((weapon_gobj->id == nGCCommonKindWeapon) &&
+                            (weapon_gobj->obj_kind == nGCCommonAppendDObj) &&
+                            (weapon_gobj->obj != NULL) &&
+                            (wp != NULL));
+
+            if (weapon_valid == FALSE)
+            {
+#ifdef PORT
+                rollback_crash_log_external("SSB64 rollback camera: skipped invalid weapon interest gobj=%p id=%u link=%u kind=%u obj=%p wp=%p next=%p prev=%p\n",
+                    (void*)weapon_gobj,
+                    weapon_gobj->id,
+                    (unsigned)weapon_gobj->link_id,
+                    (unsigned)weapon_gobj->obj_kind,
+                    (void*)weapon_gobj->obj,
+                    (void*)wp,
+                    (void*)weapon_gobj->link_next,
+                    (void*)weapon_gobj->link_prev);
+#endif
+                if (next_weapon_gobj == weapon_gobj)
+                {
+                    break;
+                }
+                weapon_gobj = next_weapon_gobj;
+                continue;
+            }
 
             if (wp->is_camera_follow)
             {
@@ -449,7 +494,18 @@ void gmCameraUpdateInterests(Vec3f *vec, f32 *hz, f32 *vt)
                     gm_top = (weapon_pos.y + 1000.0F);
                 }
             }
-            weapon_gobj = weapon_gobj->link_next;
+            if (next_weapon_gobj == weapon_gobj)
+            {
+#ifdef PORT
+                rollback_crash_log_external("SSB64 rollback camera: broke weapon interest self-loop gobj=%p id=%u link=%u wp=%p\n",
+                    (void*)weapon_gobj,
+                    weapon_gobj->id,
+                    (unsigned)weapon_gobj->link_id,
+                    (void*)wp);
+#endif
+                break;
+            }
+            weapon_gobj = next_weapon_gobj;
         }
         *hz = (gm_right - gm_left) * 0.5F;
         *vt = (gm_top - gm_bottom) * 0.5F;

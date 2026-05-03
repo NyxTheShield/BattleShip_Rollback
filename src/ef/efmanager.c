@@ -5,6 +5,29 @@
 #include <sc/scene.h>
 #include <reloc_data.h>
 extern void *func_800269C0_275C0(u16 id);
+#ifdef PORT
+extern void port_log(const char *fmt, ...);
+extern void port_watchdog_note_gc_context(
+    int phase,
+    const void *gobj,
+    unsigned int gobj_id,
+    unsigned int gobj_kind,
+    const void *func,
+    const void *proc,
+    unsigned int proc_kind,
+    unsigned int proc_priority);
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_is_active(void);
+extern int rollback_crash_log_effect_info_enabled(void);
+extern int rollback_vfx_disabled(void);
+extern int rollback_effect_gobjs_disabled(void);
+#endif
+
+#ifdef PORT
+#define syUtilsRandUShort syUtilsRandVisualUShort
+#define syUtilsRandFloat syUtilsRandVisualFloat
+#define syUtilsRandIntRange syUtilsRandVisualIntRange
+#endif
 
 // // // // // // // // // // // //
 //                               //
@@ -1717,6 +1740,10 @@ void *gEFManagerFiles[3];
 // 0x801313BC
 EFStruct *sEFManagerStructsAllocFree;
 
+#ifdef PORT
+EFStruct *gPortRollbackEFStructsAllocBuf;
+#endif
+
 // 0x801313C0
 s32 sEFManagerStructsFreeNum;
 
@@ -1739,6 +1766,9 @@ void efManagerInitEffects(void)
     s32 unused;
 
     sEFManagerStructsAllocFree = ep = syTaskmanMalloc(sizeof(EFStruct) * EFFECT_ALLOC_NUM, 0x8);
+#ifdef PORT
+    gPortRollbackEFStructsAllocBuf = ep;
+#endif
     sEFManagerStructsFreeNum = EFFECT_ALLOC_NUM;
 
     for (i = 0; i < (EFFECT_ALLOC_NUM - 1); i++)
@@ -1788,24 +1818,80 @@ EFStruct* efManagerGetNextStructAlloc(sb32 is_force_return)
 // 0x800FD4B8
 EFStruct* efManagerGetEffectNoForce(void)
 {
+#ifdef PORT
+    if (rollback_effect_gobjs_disabled() != 0)
+    {
+        return NULL;
+    }
+#endif
     return efManagerGetNextStructAlloc(FALSE);
 }
 
 // 0x800FD4D8
 EFStruct* efManagerGetEffectForce(void)
 {
+#ifdef PORT
+    if (rollback_effect_gobjs_disabled() != 0)
+    {
+        return NULL;
+    }
+#endif
     return efManagerGetNextStructAlloc(TRUE);
 }
 
 // 0x800FD4F8
 void efManagerSetPrevStructAlloc(EFStruct *ep)
 {
+#ifdef PORT
+    if (ep == NULL)
+    {
+        port_log("SSB64 rollback: efManagerSetPrevStructAlloc called with NULL EFStruct\n");
+        return;
+    }
+#endif
+
     ep->next = sEFManagerStructsAllocFree;
 
     sEFManagerStructsAllocFree = ep;
 
     sEFManagerStructsFreeNum++;
 }
+
+#ifdef PORT
+static s32 efManagerDidEffectEjectDuringAnim(GObj *effect_gobj, EFStruct *ep, const char *proc_name)
+{
+    EFStruct *after = efGetStruct(effect_gobj);
+
+    if ((after == NULL) || ((effect_gobj->obj_kind == 0) && (effect_gobj->obj == NULL)))
+    {
+        port_log("SSB64 rollback: effect ejected during anim proc=%s gobj=%p id=%u before=%p after=%p kind=%u link_id=%u dl_link_id=%u anim=%f obj=%p\n",
+            proc_name,
+            (void*)effect_gobj,
+            effect_gobj->id,
+            (void*)ep,
+            (void*)after,
+            effect_gobj->obj_kind,
+            effect_gobj->link_id,
+            effect_gobj->dl_link_id,
+            effect_gobj->anim_frame,
+            effect_gobj->obj);
+        gcEjectGObj(effect_gobj);
+        return TRUE;
+    }
+    if (after != ep)
+    {
+        port_log("SSB64 rollback: effect EFStruct changed during anim proc=%s gobj=%p id=%u before=%p after=%p kind=%u anim=%f\n",
+            proc_name,
+            (void*)effect_gobj,
+            effect_gobj->id,
+            (void*)ep,
+            (void*)after,
+            effect_gobj->obj_kind,
+            effect_gobj->anim_frame);
+    }
+    return FALSE;
+}
+#endif
 
 // 0x800FD524
 void efManagerNoStructProcUpdate(GObj *effect_gobj)
@@ -1823,13 +1909,37 @@ void efManagerHaveStructProcUpdate(GObj *effect_gobj)
 {
     EFStruct *ep = efGetStruct(effect_gobj);
 
+#ifdef PORT
+    if (ep == NULL)
+    {
+        port_log("SSB64 rollback: effect gobj missing EFStruct before update gobj=%p id=%u kind=%u link_id=%u dl_link_id=%u anim=%f proc=%p obj=%p\n",
+            (void*)effect_gobj,
+            effect_gobj->id,
+            effect_gobj->obj_kind,
+            effect_gobj->link_id,
+            effect_gobj->dl_link_id,
+            effect_gobj->anim_frame,
+            (effect_gobj->gobjproc_head != NULL) ? (void*)effect_gobj->gobjproc_head->exec.func : NULL,
+            effect_gobj->obj);
+        gcEjectGObj(effect_gobj);
+        return;
+    }
+#endif
+
     if (!(ep->is_pause_effect))
     {
         gcPlayAnimAll(effect_gobj);
 
+#ifdef PORT
+        if (efManagerDidEffectEjectDuringAnim(effect_gobj, ep, "efManagerHaveStructProcUpdate"))
+        {
+            return;
+        }
+#endif
+
         if (effect_gobj->anim_frame <= 0.0F)
         {
-            efManagerSetPrevStructAlloc(efGetStruct(effect_gobj));
+            efManagerSetPrevStructAlloc(ep);
 
             gcEjectGObj(effect_gobj);
         }
@@ -1929,6 +2039,12 @@ void efManagerFuncRun(GObj *effect_gobj)
 // 0x800FD778
 GObj* efManagerMakeEffect(EFDesc *effect_desc, sb32 is_force_return)
 {
+#ifdef PORT
+    if (rollback_effect_gobjs_disabled() != 0)
+    {
+        return NULL;
+    }
+#endif
     GObj *effect_gobj;
     DObj *other_dobj;
     EFStruct *ep;
@@ -1945,6 +2061,19 @@ GObj* efManagerMakeEffect(EFDesc *effect_desc, sb32 is_force_return)
 
     effect_flags = effect_desc->flags;
 
+#ifdef PORT
+    port_log("SSB64 rollback: efManagerMakeEffect enter desc=%p flags=0x%x force=%d proc_update=%p proc_display=%p dl=%u free_structs=%d alloc_head=%p\n",
+        effect_desc,
+        effect_flags,
+        is_force_return,
+        effect_desc->proc_update,
+        effect_desc->proc_display,
+        effect_desc->dl_link,
+        sEFManagerStructsFreeNum,
+        sEFManagerStructsAllocFree);
+    port_watchdog_note_gc_context(20, NULL, 0, 0, (const void*)efManagerMakeEffect, effect_desc, effect_flags, is_force_return);
+#endif
+
     if (effect_flags & EFFECT_FLAG_USERDATA)
     {
         ep = efManagerGetNextStructAlloc(is_force_return);
@@ -1959,6 +2088,15 @@ GObj* efManagerMakeEffect(EFDesc *effect_desc, sb32 is_force_return)
 
     effect_gobj = gcMakeGObjSPAfter(nGCCommonKindEffect, efManagerFuncRun, (effect_flags & EFFECT_FLAG_SPECIALLINK) ? nGCCommonLinkIDSpecialEffect : nGCCommonLinkIDEffect, GOBJ_PRIORITY_DEFAULT);
 
+#ifdef PORT
+    port_log("SSB64 rollback: efManagerMakeEffect after gobj desc=%p gobj=%p ep=%p flags=0x%x\n",
+        effect_desc,
+        effect_gobj,
+        ep,
+        effect_flags);
+    port_watchdog_note_gc_context(20, effect_gobj, (effect_gobj != NULL) ? effect_gobj->id : 0, (effect_gobj != NULL) ? effect_gobj->obj_kind : 0, (const void*)efManagerMakeEffect, effect_desc, effect_flags, is_force_return);
+#endif
+
     if (effect_gobj == NULL)
     {
         if (ep != NULL)
@@ -1971,6 +2109,9 @@ GObj* efManagerMakeEffect(EFDesc *effect_desc, sb32 is_force_return)
 
     if (effect_desc->proc_display == NULL)
     {
+#ifdef PORT
+        port_log("SSB64 rollback: efManagerMakeEffect exit no-display gobj=%p ep=%p\n", effect_gobj, ep);
+#endif
         return effect_gobj;
     }
     gcAddGObjDisplay(effect_gobj, effect_desc->proc_display, effect_desc->dl_link, 2, -1);
@@ -2055,6 +2196,15 @@ GObj* efManagerMakeEffect(EFDesc *effect_desc, sb32 is_force_return)
             gcPlayAnimAll(effect_gobj);
         }
     }
+#ifdef PORT
+    port_log("SSB64 rollback: efManagerMakeEffect exit gobj=%p id=%u ep=%p obj=%p anim=%f proc_head=%p\n",
+        effect_gobj,
+        effect_gobj->id,
+        ep,
+        effect_gobj->obj,
+        effect_gobj->anim_frame,
+        effect_gobj->gobjproc_head);
+#endif
     return effect_gobj;
 }
 
@@ -2335,6 +2485,32 @@ void efManagerVelAddDestroyAnimEnd(GObj *effect_gobj)
 
     gcPlayAnimAll(effect_gobj);
 
+    if ((dobj == NULL) || (dobj->mobj == NULL))
+    {
+#ifdef PORT
+        port_log("SSB64 rollback: efManagerVelAddDestroyAnimEnd missing mobj effect=%p ep=%p dobj=%p obj_kind=%u proc_head=%p\n",
+            effect_gobj,
+            ep,
+            dobj,
+            (effect_gobj != NULL) ? effect_gobj->obj_kind : 0,
+            (effect_gobj != NULL) ? effect_gobj->gobjproc_head : NULL);
+        if (rollback_crash_log_effect_info_enabled() != 0)
+        {
+            rollback_crash_log_external("SSB64 rollback: efManagerVelAddDestroyAnimEnd missing mobj effect=%p ep=%p dobj=%p obj_kind=%u proc_head=%p\n",
+                effect_gobj,
+                ep,
+                dobj,
+                (effect_gobj != NULL) ? effect_gobj->obj_kind : 0,
+                (effect_gobj != NULL) ? effect_gobj->gobjproc_head : NULL);
+        }
+#endif
+        if (ep != NULL)
+        {
+            efManagerSetPrevStructAlloc(ep);
+        }
+        gcEjectGObj(effect_gobj);
+        return;
+    }
     if (dobj->mobj->anim_frame <= 0.0F)
     {
         efManagerSetPrevStructAlloc(ep);
@@ -2850,40 +3026,188 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
     f32 vel;
     f32 scale;
 
+#ifdef PORT
+    port_log("SSB64 rollback: efManagerDustLightMakeEffect enter pos=(%f,%f,%f) lr=%d f_index=%f free_structs=%d alloc_head=%p\n",
+        pos->x,
+        pos->y,
+        pos->z,
+        lr,
+        f_index,
+        sEFManagerStructsFreeNum,
+        sEFManagerStructsAllocFree);
+    if (rollback_crash_log_effect_info_enabled())
+    {
+        rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect enter pos=(%f,%f,%f) lr=%d f_index=%f free_structs=%d alloc_head=%p\n",
+            pos->x,
+            pos->y,
+            pos->z,
+            lr,
+            f_index,
+            sEFManagerStructsFreeNum,
+            sEFManagerStructsAllocFree);
+    }
+    port_watchdog_note_gc_context(21, NULL, 0, 0, (const void*)efManagerDustLightMakeEffect, NULL, 0x55, 0);
+#endif
+
     ep = efManagerGetEffectNoForce();
 
     if (ep == NULL)
     {
+#ifdef PORT
+        if (rollback_crash_log_effect_info_enabled() != 0)
+        {
+            rollback_crash_log_external("EF dust no_struct free=%d h=%p\n",
+                sEFManagerStructsFreeNum,
+                sEFManagerStructsAllocFree);
+        }
+#endif
         return NULL;
     }
+#ifdef PORT
+    if (rollback_crash_log_effect_info_enabled())
+    {
+        rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after EFStruct ep=%p free_structs=%d next_alloc=%p\n",
+            ep,
+            sEFManagerStructsFreeNum,
+            sEFManagerStructsAllocFree);
+    }
+    port_watchdog_note_gc_context(21, NULL, 0, 0, (const void*)gcMakeGObjSPAfter, ep, 0x55, 1);
+#endif
     effect_gobj = gcMakeGObjSPAfter(nGCCommonKindEffect, NULL, nGCCommonLinkIDEffect, GOBJ_PRIORITY_DEFAULT);
 
     if (effect_gobj == NULL)
     {
         efManagerSetPrevStructAlloc(ep);
 
+#ifdef PORT
+        if (rollback_crash_log_effect_info_enabled() != 0)
+        {
+            rollback_crash_log_external("EF dust no_gobj ep=%p\n", ep);
+        }
+#endif
         return NULL;
     }
     effect_gobj->user_data.p = ep;
 
+#ifdef PORT
+    if (rollback_crash_log_effect_info_enabled())
+    {
+        rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after GObj gobj=%p id=%u kind=%u link=%u prev=%p next=%p ep=%p\n",
+            effect_gobj,
+            effect_gobj->id,
+            effect_gobj->obj_kind,
+            effect_gobj->link_id,
+            effect_gobj->link_prev,
+            effect_gobj->link_next,
+            ep);
+    }
+    port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)lbParticleMakeScriptID, ep, 0x55, 2);
+    if (rollback_crash_log_effect_info_enabled())
+    {
+        rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect before particle gobj=%p id=%u ep=%p script=0x%x\n",
+            effect_gobj,
+            effect_gobj->id,
+            ep,
+            (f_index == 2.0F) ? 0x56 : 0x55);
+    }
+#endif
     pc = (f_index == 2.0F) ? lbParticleMakeScriptID(gEFManagerParticleBankID | LBPARTICLE_MASK_GENLINK(0), 0x56) : lbParticleMakeScriptID(gEFManagerParticleBankID | LBPARTICLE_MASK_GENLINK(0), 0x55);
 
     if (pc != NULL)
     {
+#ifdef PORT
+        port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)lbParticleAddTransformForStruct, pc, 0x55, 3);
+        if (rollback_crash_log_effect_info_enabled())
+        {
+            rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect particle ok gobj=%p id=%u ep=%p pc=%p\n",
+                effect_gobj,
+                effect_gobj->id,
+                ep,
+                pc);
+        }
+#endif
         xf = lbParticleAddTransformForStruct(pc, nLBTransformStatusDefault);
 
         if (xf != NULL)
         {
+#ifdef PORT
+            if (rollback_crash_log_effect_info_enabled())
+            {
+                rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect transform ok gobj=%p id=%u ep=%p pc=%p xf=%p users=%d\n",
+                    effect_gobj,
+                    effect_gobj->id,
+                    ep,
+                    pc,
+                    xf,
+                    xf->users_num);
+            }
+#endif
             xf->effect_gobj = effect_gobj;
             xf->proc_dead = efManagerDefaultProcDead;
 
+#ifdef PORT
+            port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)LBParticleProcessStruct, pc, 0x55, 4);
+            if (rollback_crash_log_effect_info_enabled())
+            {
+                rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect before LBParticleProcessStruct gobj=%p id=%u ep=%p pc=%p xf=%p users=%d\n",
+                    effect_gobj,
+                    effect_gobj->id,
+                    ep,
+                    pc,
+                    xf,
+                    xf->users_num);
+            }
+#endif
             LBParticleProcessStruct(pc);
+#ifdef PORT
+            if (rollback_crash_log_effect_info_enabled())
+            {
+                rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after LBParticleProcessStruct gobj=%p id=%u ep=%p pc=%p xf=%p users=%d\n",
+                    effect_gobj,
+                    effect_gobj->id,
+                    ep,
+                    pc,
+                    xf,
+                    xf->users_num);
+            }
+#endif
 
             if (xf->users_num == 0)
             {
+#ifdef PORT
+                rollback_crash_log_external("EF dust xf0 g=%p id=%u ep=%p pc=%p xf=%p\n",
+                    effect_gobj,
+                    effect_gobj->id,
+                    ep,
+                    pc,
+                    xf);
+#endif
                 return NULL;
             }
+#ifdef PORT
+            port_watchdog_note_gc_context(21, effect_gobj, effect_gobj->id, effect_gobj->obj_kind, (const void*)gcAddGObjProcess, pc, 0x55, 5);
+            if (rollback_crash_log_effect_info_enabled())
+            {
+                rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect before gcAddGObjProcess gobj=%p id=%u ep=%p pc=%p xf=%p\n",
+                    effect_gobj,
+                    effect_gobj->id,
+                    ep,
+                    pc,
+                    xf);
+            }
+#endif
             gcAddGObjProcess(effect_gobj, efManagerDustLightProcUpdate, nGCProcessKindFunc, 3);
+#ifdef PORT
+            if (rollback_crash_log_effect_info_enabled())
+            {
+                rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect after gcAddGObjProcess gobj=%p id=%u ep=%p pc=%p xf=%p\n",
+                    effect_gobj,
+                    effect_gobj->id,
+                    ep,
+                    pc,
+                    xf);
+            }
+#endif
 
             ep->effect_vars.dust_light.xf = xf;
 
@@ -2912,6 +3236,19 @@ LBParticle* efManagerDustLightMakeEffect(Vec3f *pos, s32 lr, f32 f_index)
     }
     else efManagerDestroyParticleGObj(NULL, effect_gobj);
 
+#ifdef PORT
+    port_log("SSB64 rollback: efManagerDustLightMakeEffect exit gobj=%p ep=%p pc=%p\n",
+        effect_gobj,
+        ep,
+        pc);
+    if (rollback_crash_log_effect_info_enabled())
+    {
+        rollback_crash_log_external("SSB64 rollback: efManagerDustLightMakeEffect exit gobj=%p ep=%p pc=%p\n",
+            effect_gobj,
+            ep,
+            pc);
+    }
+#endif
     return pc;
 }
 
@@ -3304,11 +3641,34 @@ void efManagerImpactWaveProcUpdate(GObj *effect_gobj)
 {
     EFStruct *ep = efGetStruct(effect_gobj);
 
+#ifdef PORT
+    if (ep == NULL)
+    {
+        port_log("SSB64 rollback: impact wave missing EFStruct before update gobj=%p id=%u kind=%u link_id=%u dl_link_id=%u anim=%f obj=%p\n",
+            (void*)effect_gobj,
+            effect_gobj->id,
+            effect_gobj->obj_kind,
+            effect_gobj->link_id,
+            effect_gobj->dl_link_id,
+            effect_gobj->anim_frame,
+            effect_gobj->obj);
+        gcEjectGObj(effect_gobj);
+        return;
+    }
+#endif
+
     gcPlayAnimAll(effect_gobj);
+
+#ifdef PORT
+    if (efManagerDidEffectEjectDuringAnim(effect_gobj, ep, "efManagerImpactWaveProcUpdate"))
+    {
+        return;
+    }
+#endif
 
     if (effect_gobj->anim_frame <= 0.0F)
     {
-        efManagerSetPrevStructAlloc(efGetStruct(effect_gobj));
+        efManagerSetPrevStructAlloc(ep);
         gcEjectGObj(effect_gobj);
     }
     else
@@ -3758,17 +4118,41 @@ LBParticle* efManagerSparkleWhiteDeadMakeEffect(Vec3f *pos, f32 scale)
 // 0x801007D8
 void efManagerQuakeProcUpdate(GObj *effect_gobj)
 {
+    EFStruct *ep = efGetStruct(effect_gobj);
     DObj *dobj;
     Vec3f sub;
     Vec3f pos;
     CObj *cobj;
     f32 mag;
 
+#ifdef PORT
+    if (ep == NULL)
+    {
+        port_log("SSB64 rollback: quake missing EFStruct before update gobj=%p id=%u kind=%u link_id=%u dl_link_id=%u anim=%f obj=%p\n",
+            (void*)effect_gobj,
+            effect_gobj->id,
+            effect_gobj->obj_kind,
+            effect_gobj->link_id,
+            effect_gobj->dl_link_id,
+            effect_gobj->anim_frame,
+            effect_gobj->obj);
+        gcEjectGObj(effect_gobj);
+        return;
+    }
+#endif
+
     gcPlayAnimAll(effect_gobj);
+
+#ifdef PORT
+    if (efManagerDidEffectEjectDuringAnim(effect_gobj, ep, "efManagerQuakeProcUpdate"))
+    {
+        return;
+    }
+#endif
 
     if (effect_gobj->anim_frame <= 0.0F)
     {
-        efManagerSetPrevStructAlloc(efGetStruct(effect_gobj));
+        efManagerSetPrevStructAlloc(ep);
         gcEjectGObj(effect_gobj);
     }
     else
@@ -4030,10 +4414,52 @@ GObj* efManagerFireSparkMakeEffect(GObj *fighter_gobj) // I really have no idea 
 void efManagerFoxReflectorSetAnimID(GObj *effect_gobj, s32 anim_id)
 {
     EFStruct *ep = efGetStruct(effect_gobj);
+    AObjEvent32 **anim_joints;
+
+#ifdef PORT
+    if ((anim_id < 0) || (anim_id >= ARRAY_COUNT(dEFManagerFoxReflectorAnimJointOffsets)))
+    {
+        if (rollback_crash_log_effect_info_enabled() != 0)
+        {
+            rollback_crash_log_external("SSB64 rollback reflector: ignored invalid anim_id effect=%p ep=%p anim_id=%d index=%d status=%d obj=%p frame=%f\n",
+                (void*)effect_gobj,
+                (void*)ep,
+                anim_id,
+                (ep != NULL) ? ep->effect_vars.reflector.index : -1,
+                (ep != NULL) ? ep->effect_vars.reflector.status : -1,
+                (effect_gobj != NULL) ? effect_gobj->obj : NULL,
+                (effect_gobj != NULL) ? effect_gobj->anim_frame : 0.0F);
+        }
+        if (ep != NULL)
+        {
+            ep->effect_vars.reflector.status = 4;
+        }
+        return;
+    }
+#endif
 
     ep->effect_vars.reflector.index = anim_id;
 
-    gcAddAnimJointAll(effect_gobj, lbRelocGetFileData(AObjEvent32**, gFTDataFoxSpecial2, dEFManagerFoxReflectorAnimJointOffsets[anim_id]), 0.0F);
+    anim_joints = lbRelocGetFileData(AObjEvent32**, gFTDataFoxSpecial2, dEFManagerFoxReflectorAnimJointOffsets[anim_id]);
+#ifdef PORT
+    if (((uintptr_t)anim_joints == (uintptr_t)0xFFFFFFFFFFFFFFFFull) ||
+        ((uintptr_t)anim_joints == (uintptr_t)0xCDCDCDCDCDCDCDCDull))
+    {
+        if (rollback_crash_log_effect_info_enabled() != 0)
+        {
+            rollback_crash_log_external("SSB64 rollback reflector: skipped invalid anim_joints effect=%p ep=%p anim_id=%d offset=0x%llx anim_joints=%p obj=%p frame=%f\n",
+                (void*)effect_gobj,
+                (void*)ep,
+                anim_id,
+                (unsigned long long)dEFManagerFoxReflectorAnimJointOffsets[anim_id],
+                (void*)anim_joints,
+                (effect_gobj != NULL) ? effect_gobj->obj : NULL,
+                (effect_gobj != NULL) ? effect_gobj->anim_frame : 0.0F);
+        }
+        return;
+    }
+#endif
+    gcAddAnimJointAll(effect_gobj, anim_joints, 0.0F);
     gcPlayAnimAll(effect_gobj);
 }
 
@@ -5615,13 +6041,37 @@ GObj* efManagerSamusEntryPointMakeEffect(Vec3f *pos)
 // 0x801034D0
 void efManagerCaptainEntryCarProcUpdate(GObj *effect_gobj)
 {
+    EFStruct *ep = efGetStruct(effect_gobj);
     DObj *dobj = DObjGetStruct(effect_gobj)->child;
+
+#ifdef PORT
+    if (ep == NULL)
+    {
+        port_log("SSB64 rollback: captain entry car missing EFStruct before update gobj=%p id=%u kind=%u link_id=%u dl_link_id=%u anim=%f obj=%p\n",
+            (void*)effect_gobj,
+            effect_gobj->id,
+            effect_gobj->obj_kind,
+            effect_gobj->link_id,
+            effect_gobj->dl_link_id,
+            effect_gobj->anim_frame,
+            effect_gobj->obj);
+        gcEjectGObj(effect_gobj);
+        return;
+    }
+#endif
 
     gcPlayAnimAll(effect_gobj);
 
+#ifdef PORT
+    if (efManagerDidEffectEjectDuringAnim(effect_gobj, ep, "efManagerCaptainEntryCarProcUpdate"))
+    {
+        return;
+    }
+#endif
+
     if (dobj->anim_frame <= 0.0F)
     {
-        efManagerSetPrevStructAlloc(efGetStruct(effect_gobj));
+        efManagerSetPrevStructAlloc(ep);
         gcEjectGObj(effect_gobj);
     }
     else if (DObjGetStruct(effect_gobj)->rotate.vec.f.y == F_CLC_DTOR32(0.0F)) // This could mean trouble if the macro is changed... Need different zero literals
@@ -5711,13 +6161,37 @@ GObj* efManagerMarioEntryDokanMakeEffect(Vec3f *pos, s32 fkind)
 // 0x80103780
 void efManagerFoxEntryArwingProcUpdate(GObj *effect_gobj)
 {
+    EFStruct *ep = efGetStruct(effect_gobj);
     DObj *dobj = DObjGetStruct(effect_gobj)->child;
+
+#ifdef PORT
+    if (ep == NULL)
+    {
+        port_log("SSB64 rollback: fox entry arwing missing EFStruct before update gobj=%p id=%u kind=%u link_id=%u dl_link_id=%u anim=%f obj=%p\n",
+            (void*)effect_gobj,
+            effect_gobj->id,
+            effect_gobj->obj_kind,
+            effect_gobj->link_id,
+            effect_gobj->dl_link_id,
+            effect_gobj->anim_frame,
+            effect_gobj->obj);
+        gcEjectGObj(effect_gobj);
+        return;
+    }
+#endif
 
     gcPlayAnimAll(effect_gobj);
 
+#ifdef PORT
+    if (efManagerDidEffectEjectDuringAnim(effect_gobj, ep, "efManagerFoxEntryArwingProcUpdate"))
+    {
+        return;
+    }
+#endif
+
     if (dobj->anim_frame <= 0.0F)
     {
-        efManagerSetPrevStructAlloc(efGetStruct(effect_gobj));
+        efManagerSetPrevStructAlloc(ep);
         gcEjectGObj(effect_gobj);
     }
     else efManagerSortZNeg(dobj);
