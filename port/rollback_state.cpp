@@ -1572,6 +1572,64 @@ bool rollback_dobj_tree_references_aobj(DObj* root_dobj, AObj* target_aobj, std:
     return false;
 }
 
+void rollback_count_active_aobjs_in_tree(DObj* root_dobj, std::uint32_t* active_count)
+{
+    for (DObj* current_dobj = root_dobj;
+         current_dobj != nullptr && *active_count < 4096;
+         current_dobj = current_dobj->sib_next) {
+        for (AObj* current_aobj = current_dobj->aobj;
+             current_aobj != nullptr && *active_count < 4096;
+             current_aobj = current_aobj->next) {
+            (*active_count)++;
+            if (current_aobj->next == current_aobj) {
+                break;
+            }
+        }
+        for (MObj* current_mobj = current_dobj->mobj;
+             current_mobj != nullptr && *active_count < 4096;
+             current_mobj = current_mobj->next) {
+            for (AObj* current_aobj = current_mobj->aobj;
+                 current_aobj != nullptr && *active_count < 4096;
+                 current_aobj = current_aobj->next) {
+                (*active_count)++;
+                if (current_aobj->next == current_aobj) {
+                    break;
+                }
+            }
+            if (current_mobj->next == current_mobj) {
+                break;
+            }
+        }
+        if (current_dobj->child != nullptr) {
+            rollback_count_active_aobjs_in_tree(current_dobj->child, active_count);
+        }
+        if (current_dobj->sib_next == current_dobj) {
+            break;
+        }
+    }
+}
+
+std::uint32_t rollback_count_active_aobjs()
+{
+    std::uint32_t active_count = 0;
+
+    for (std::size_t link_id = 0; link_id < GC_COMMON_MAX_LINKS; link_id++) {
+        std::size_t visited_gobjs = 0;
+
+        for (GObj* active_gobj = gGCCommonLinks[link_id];
+             active_gobj != nullptr && visited_gobjs < 4096;
+             active_gobj = active_gobj->link_next, visited_gobjs++) {
+            if (active_gobj->obj_kind == nGCCommonAppendDObj && active_gobj->obj != nullptr) {
+                rollback_count_active_aobjs_in_tree(DObjGetStruct(active_gobj), &active_count);
+            }
+            if (active_gobj->link_next == active_gobj) {
+                break;
+            }
+        }
+    }
+    return active_count;
+}
+
 bool rollback_dobj_tree_references_mobj(DObj* root_dobj, MObj* target_mobj, std::uint32_t* visited_count)
 {
     for (DObj* current_dobj = root_dobj;
@@ -1656,9 +1714,15 @@ void rollback_rebuild_xobj_free_list_excluding_active()
 void rollback_rebuild_aobj_free_list_excluding_active()
 {
     if (gPortRollbackAObjsPool == nullptr || gPortRollbackAObjsNum == 0) {
+        const std::uint32_t active_count = rollback_count_active_aobjs();
+        AObj* stale_head = sGCAnimHead;
+
+        sGCAnimHead = nullptr;
+        sGCAnimsActiveNum = active_count;
+
         if (rollback_crash_log_allocator_info_enabled()) {
-            rollback_crash_log_external("FL obj=A keep=dyn h=%p act=%u\n",
-                                        sGCAnimHead,
+            rollback_crash_log_external("FL obj=A drop=dyn stale_h=%p act=%u\n",
+                                        stale_head,
                                         sGCAnimsActiveNum);
         }
         return;

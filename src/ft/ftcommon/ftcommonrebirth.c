@@ -3,6 +3,53 @@
 #include <ft/ftmanager.h>
 #include <if/ifcommon.h>
 
+#ifdef PORT
+extern void rollback_crash_log_external(const char *fmt, ...);
+extern int rollback_crash_log_anim_info_enabled(void);
+extern int rollback_crash_log_state_info_enabled(void);
+extern unsigned int rollback_netplay_get_battle_frame(void);
+extern int rollback_netplay_is_resim_active(void);
+
+static void ftCommonRebirthLogState(const char *tag, GObj *fighter_gobj, FTStruct *fp, s32 halo_number)
+{
+    DObj *root = (fighter_gobj != NULL) ? DObjGetStruct(fighter_gobj) : NULL;
+    DObj *topn = (fp != NULL) ? fp->joints[nFTPartsJointTopN] : NULL;
+    DObj *transn = (fp != NULL) ? fp->joints[nFTPartsJointTransN] : NULL;
+
+    if (rollback_crash_log_state_info_enabled() == 0)
+    {
+        return;
+    }
+    rollback_crash_log_external(
+        "REBIRTH tag=%s bf=%u resim=%d g=%p fp=%p status=0x%x motion=%d halo=%d is_rebirth=%d ghost=%d root=%p topn=%p transn=%p proc=(%p,%p,%p,%p) pos=%f,%f,%f halo_wait=%d despawn=%d halo_off=%f,%f,%f\n",
+        tag,
+        rollback_netplay_get_battle_frame(),
+        rollback_netplay_is_resim_active(),
+        fighter_gobj,
+        fp,
+        fp ? fp->status_id : -1,
+        fp ? fp->motion_id : -1,
+        halo_number,
+        fp ? fp->is_rebirth : -1,
+        fp ? fp->is_ghost : -1,
+        root,
+        topn,
+        transn,
+        fp ? (void*)fp->proc_update : NULL,
+        fp ? (void*)fp->proc_interrupt : NULL,
+        fp ? (void*)fp->proc_physics : NULL,
+        fp ? (void*)fp->proc_map : NULL,
+        root ? root->translate.vec.f.x : 0.0F,
+        root ? root->translate.vec.f.y : 0.0F,
+        root ? root->translate.vec.f.z : 0.0F,
+        fp ? fp->status_vars.common.rebirth.halo_lower_wait : -1,
+        fp ? fp->status_vars.common.rebirth.halo_despawn_wait : -1,
+        fp ? fp->status_vars.common.rebirth.halo_offset.x : 0.0F,
+        fp ? fp->status_vars.common.rebirth.halo_offset.y : 0.0F,
+        fp ? fp->status_vars.common.rebirth.halo_offset.z : 0.0F);
+}
+#endif
+
 // // // // // // // // // // // //
 //                               //
 //       INITIALIZED DATA        //
@@ -29,11 +76,27 @@ void ftCommonRebirthDownSetStatus(GObj *this_gobj)
     s32 halo_mapobj;
     Vec3f halo_spawn_pos;
 
+#ifdef PORT
+    ftCommonRebirthLogState("enter", this_gobj, this_fp, -1);
+#endif
     rebirth_vars.lr = this_fp->lr;
     rebirth_vars.damage = 0;
 
     mpCollisionGetMapObjIDsKind(nMPMapObjKindRebirth, &halo_mapobj);
     mpCollisionGetMapObjPositionID(halo_mapobj, &halo_spawn_pos);
+#ifdef PORT
+    if (rollback_crash_log_state_info_enabled() != 0)
+    {
+        rollback_crash_log_external("REBIRTH map bf=%u resim=%d mapobj=%d spawn=%f,%f,%f bound_top=%d\n",
+            rollback_netplay_get_battle_frame(),
+            rollback_netplay_is_resim_active(),
+            halo_mapobj,
+            halo_spawn_pos.x,
+            halo_spawn_pos.y,
+            halo_spawn_pos.z,
+            gMPCollisionGroundData->map_bound_top);
+    }
+#endif
 
     halo_number = 0;
 
@@ -54,6 +117,18 @@ loop: // This makes no sense
             {
                 if (halo_number == other_fp->status_vars.common.rebirth.halo_number)
                 {
+#ifdef PORT
+                    if (rollback_crash_log_state_info_enabled() != 0)
+                    {
+                        rollback_crash_log_external("REBIRTH halo-collision self=%p other=%p other_fp=%p other_status=0x%x other_halo=%d try_halo=%d\n",
+                            this_gobj,
+                            other_gobj,
+                            other_fp,
+                            other_fp->status_id,
+                            other_fp->status_vars.common.rebirth.halo_number,
+                            halo_number);
+                    }
+#endif
                     halo_number++;
 
                     goto loop;
@@ -68,7 +143,24 @@ loop: // This makes no sense
     rebirth_vars.pos.y = gMPCollisionGroundData->map_bound_top;
     rebirth_vars.pos.z = 0.0F;
 
+#ifdef PORT
+    if (rollback_crash_log_state_info_enabled() != 0)
+    {
+        rollback_crash_log_external("REBIRTH before-init g=%p fp=%p halo=%d vars_pos=%f,%f,%f lr=%d damage=%d\n",
+            this_gobj,
+            this_fp,
+            halo_number,
+            rebirth_vars.pos.x,
+            rebirth_vars.pos.y,
+            rebirth_vars.pos.z,
+            rebirth_vars.lr,
+            rebirth_vars.damage);
+    }
+#endif
     ftManagerInitFighter(this_gobj, &rebirth_vars);
+#ifdef PORT
+    ftCommonRebirthLogState("after-init", this_gobj, this_fp, halo_number);
+#endif
     ifCommonPlayerDamageStopBreakAnim(this_fp);
     mpCommonSetFighterGround(this_fp);
 
@@ -79,7 +171,13 @@ loop: // This makes no sense
     this_fp->coll_data.floor_angle.z = 0.0F;
 
     ftMainSetStatus(this_gobj, nFTCommonStatusRebirthDown, 100.0F, 1.0F, FTSTATUS_PRESERVE_NONE);
+#ifdef PORT
+    ftCommonRebirthLogState("after-setstatus", this_gobj, this_fp, halo_number);
+#endif
     ftMainPlayAnimEventsAll(this_gobj);
+#ifdef PORT
+    ftCommonRebirthLogState("after-playall", this_gobj, this_fp, halo_number);
+#endif
     ftPhysicsStopVelAll(this_gobj);
 
     this_fp->status_vars.common.rebirth.halo_lower_wait = FTCOMMON_REBIRTH_HALO_LOWER_WAIT;

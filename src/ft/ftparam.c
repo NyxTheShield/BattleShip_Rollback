@@ -20,8 +20,36 @@ extern void port_watchdog_note_gc_context(
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
 extern int rollback_crash_log_anim_info_enabled(void);
+extern int rollback_crash_log_state_info_enabled(void);
 extern int rollback_crash_log_effect_info_enabled(void);
 extern int rollback_effect_gobjs_disabled(void);
+
+static void ftParamLogJointState(const char *tag, GObj *fighter_gobj, FTStruct *fp, s32 joint_index, DObj *joint)
+{
+    AObj *aobj;
+    s32 aobj_count = 0;
+
+    if ((rollback_crash_log_state_info_enabled() == 0) || (joint == NULL))
+    {
+        return;
+    }
+    rollback_crash_log_external(
+        "ANIMJ tag=%s g=%p fp=%p status=0x%x motion=%d joint=%d dobj=%p pg=%p par=%p child=%p sib=%p prev=%p aobj=%p mobj=%p ev16=%p wait=%f frame=%f speed=%f root=%d flags=0x%x pos=%f,%f,%f scale=%f,%f,%f\n",
+        tag, fighter_gobj, fp, fp->status_id, fp->motion_id, joint_index, joint, joint->parent_gobj,
+        joint->parent, joint->child, joint->sib_next, joint->sib_prev, joint->aobj, joint->mobj,
+        joint->anim_joint.event16, joint->anim_wait, joint->anim_frame, joint->anim_speed,
+        (int)joint->is_anim_root, joint->flags, joint->translate.vec.f.x, joint->translate.vec.f.y,
+        joint->translate.vec.f.z, joint->scale.vec.f.x, joint->scale.vec.f.y, joint->scale.vec.f.z);
+
+    for (aobj = joint->aobj; (aobj != NULL) && (aobj_count < 6); aobj = aobj->next, aobj_count++)
+    {
+        rollback_crash_log_external(
+            "ANIMA tag=%s joint=%d dobj=%p idx=%d aobj=%p next=%p track=%u kind=%u len=%f inv=%f vb=%f vt=%f rb=%f rt=%f interp=%p\n",
+            tag, joint_index, joint, aobj_count, aobj, aobj->next, aobj->track, aobj->kind,
+            aobj->length, aobj->length_invert, aobj->value_base, aobj->value_target,
+            aobj->rate_base, aobj->rate_target, aobj->interpolate);
+    }
+}
 #endif
 
 extern alSoundEffect* func_800269C0_275C0(u16);
@@ -427,13 +455,24 @@ void ftParamUpdateAnimKeys(GObj *fighter_gobj)
 
                 if (joint != NULL)
                 {
+#ifdef PORT
+                    ftParamLogJointState("pre-parse-scaled", fighter_gobj, fp, i, joint);
+#endif
                     if (fp->anim_desc.flags.is_anim_joint)
                     {
                         gcParseDObjAnimJoint(joint);
                     }
                     else ftAnimParseDObjFigatree(joint);
 
+#ifdef PORT
+                    ftParamLogJointState("post-parse-scaled", fighter_gobj, fp, i, joint);
+#endif
+
                     lbCommonPlayTranslateScaledDObjAnim(joint, translate_scales);
+
+#ifdef PORT
+                    ftParamLogJointState("post-play-scaled", fighter_gobj, fp, i, joint);
+#endif
 
                     mobj = joint->mobj;
 #ifdef PORT
@@ -469,13 +508,24 @@ void ftParamUpdateAnimKeys(GObj *fighter_gobj)
 
             if (joint != NULL)
             {
+#ifdef PORT
+                ftParamLogJointState("pre-parse", fighter_gobj, fp, i, joint);
+#endif
                 if (fp->anim_desc.flags.is_anim_joint)
                 {
                     gcParseDObjAnimJoint(joint);
                 }
                 else ftAnimParseDObjFigatree(joint);
+
+#ifdef PORT
+                ftParamLogJointState("post-parse", fighter_gobj, fp, i, joint);
+#endif
                 
                 gcPlayDObjAnimJoint(joint);
+
+#ifdef PORT
+                ftParamLogJointState("post-play", fighter_gobj, fp, i, joint);
+#endif
 
                 mobj = joint->mobj;
 

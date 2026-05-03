@@ -6,6 +6,33 @@ extern void port_log(const char *fmt, ...);
 extern void rollback_crash_log_external(const char *fmt, ...);
 extern int rollback_crash_log_is_active(void);
 extern int rollback_crash_log_anim_info_enabled(void);
+extern int rollback_crash_log_state_info_enabled(void);
+
+static void ftAnimLogDObjState(const char *tag, DObj *dobj)
+{
+    AObj *aobj;
+    s32 aobj_count = 0;
+
+    if ((rollback_crash_log_state_info_enabled() == 0) || (dobj == NULL))
+    {
+        return;
+    }
+    rollback_crash_log_external(
+        "ANIMD tag=%s dobj=%p pg=%p par=%p child=%p sib=%p prev=%p aobj=%p mobj=%p ev16=%p wait=%f frame=%f speed=%f root=%d flags=0x%x pos=%f,%f,%f\n",
+        tag, dobj, dobj->parent_gobj, dobj->parent, dobj->child, dobj->sib_next, dobj->sib_prev,
+        dobj->aobj, dobj->mobj, dobj->anim_joint.event16, dobj->anim_wait, dobj->anim_frame,
+        dobj->anim_speed, (int)dobj->is_anim_root, dobj->flags,
+        dobj->translate.vec.f.x, dobj->translate.vec.f.y, dobj->translate.vec.f.z);
+
+    for (aobj = dobj->aobj; (aobj != NULL) && (aobj_count < 6); aobj = aobj->next, aobj_count++)
+    {
+        rollback_crash_log_external(
+            "ANIMA tag=%s dobj=%p idx=%d aobj=%p next=%p track=%u kind=%u len=%f inv=%f vb=%f vt=%f rb=%f rt=%f interp=%p\n",
+            tag, dobj, aobj_count, aobj, aobj->next, aobj->track, aobj->kind, aobj->length,
+            aobj->length_invert, aobj->value_base, aobj->value_target, aobj->rate_base,
+            aobj->rate_target, aobj->interpolate);
+    }
+}
 #endif
 
 // // // // // // // // // // // //
@@ -80,10 +107,14 @@ void ftAnimParseDObjFigatree(DObj *root_dobj)
     u16 flags;
 #ifdef PORT
     s32 watchdog = 0;
+    static s32 sFTAnimCommandLogCount = 0;
     static s32 sFTAnimTranslateInterpLogCount = 0;
     static s32 sFTAnimTraICommandLogCount = 0;
 #endif
 
+#ifdef PORT
+    ftAnimLogDObjState("parse-enter", root_dobj);
+#endif
     if (root_dobj->anim_wait != AOBJ_ANIM_NULL)
     {
 #ifdef PORT
@@ -144,6 +175,20 @@ void ftAnimParseDObjFigatree(DObj *root_dobj)
             }
             command_kind = root_dobj->anim_joint.event16->command.opcode;
 #ifdef PORT
+            if ((rollback_crash_log_state_info_enabled() != 0) && (sFTAnimCommandLogCount < 4096))
+            {
+                u16 *raw16 = (u16*)root_dobj->anim_joint.event16;
+                u32 raw32 = *(u32*)root_dobj->anim_joint.event16;
+
+                sFTAnimCommandLogCount++;
+                rollback_crash_log_external(
+                    "ANIMC n=%d dobj=%p pg=%p ev16=%p op=%u toggle=%u flags=0x%x s=%d u=%u wait=%f frame=%f speed=%f raw16=[0x%04x 0x%04x 0x%04x 0x%04x] raw32=0x%08x\n",
+                    sFTAnimCommandLogCount, root_dobj, root_dobj->parent_gobj, root_dobj->anim_joint.event16,
+                    command_kind, root_dobj->anim_joint.event16->command.toggle,
+                    root_dobj->anim_joint.event16->command.flags, root_dobj->anim_joint.event16->s,
+                    root_dobj->anim_joint.event16->u, root_dobj->anim_wait, root_dobj->anim_frame,
+                    root_dobj->anim_speed, raw16[0], raw16[1], raw16[2], raw16[3], raw32);
+            }
             if (++watchdog >= 256)
             {
                 u16 *raw16 = (u16*)root_dobj->anim_joint.event16;
@@ -152,6 +197,13 @@ void ftAnimParseDObjFigatree(DObj *root_dobj)
                 port_log("SSB64: ftAnimParseDObjFigatree - watchdog dobj=%p event16=%p opcode=%u wait=%f frame=%f speed=%f flags=0x%x raw16=[0x%04x 0x%04x] raw32=0x%08x\n",
                     root_dobj, root_dobj->anim_joint.event16, command_kind, root_dobj->anim_wait, root_dobj->anim_frame, root_dobj->anim_speed, root_dobj->flags,
                     raw16[0], raw16[1], raw32);
+                if (rollback_crash_log_state_info_enabled() != 0)
+                {
+                    rollback_crash_log_external("ANIMC watchdog dobj=%p event16=%p opcode=%u wait=%f frame=%f speed=%f flags=0x%x raw16=[0x%04x 0x%04x] raw32=0x%08x\n",
+                        root_dobj, root_dobj->anim_joint.event16, command_kind, root_dobj->anim_wait, root_dobj->anim_frame, root_dobj->anim_speed, root_dobj->flags,
+                        raw16[0], raw16[1], raw32);
+                    ftAnimLogDObjState("parse-watchdog", root_dobj);
+                }
                 root_dobj->anim_wait = AOBJ_ANIM_END;
                 return;
             }
