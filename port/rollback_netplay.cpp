@@ -1601,7 +1601,7 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
         const bool should_submit_local_pad =
             !sRollbackNetplay.netplay_has_local_input_producer_host_frame ||
             sRollbackNetplay.host_frame != sRollbackNetplay.netplay_local_input_producer_host_frame;
-        const std::uint32_t producer_frame = sRollbackNetplay.netplay_local_input_producer_frame;
+        const std::uint32_t producer_frame = sRollbackNetplay.battle_frame;
         const std::uint32_t execution_frame = producer_frame + sRollbackNetplay.netplay_frame_delay;
         if (should_submit_local_pad) {
             if (kNetplayVerboseInputLog) {
@@ -1620,7 +1620,7 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
                                          copy_size);
             sRollbackNetplay.netplay_has_local_input_producer_host_frame = true;
             sRollbackNetplay.netplay_local_input_producer_host_frame = sRollbackNetplay.host_frame;
-            sRollbackNetplay.netplay_local_input_producer_frame++;
+            sRollbackNetplay.netplay_local_input_producer_frame = producer_frame + 1;
         }
     }
 

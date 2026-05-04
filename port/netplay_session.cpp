@@ -1258,13 +1258,6 @@ void HostThread(std::uint32_t character,
             SetStatus("Waiting for connection");
             continue;
         }
-        if (traversal.enabled && !traversal.live_token.empty()) {
-            SendTraversalPacket(socket_handle,
-                                traversal.server_address,
-                                std::string(kTraversalProtocol) + "|HOSTCLOSE|" + traversal.token);
-            traversal.has_session = false;
-            traversal.live_token.clear();
-        }
 
         SetStatus("Match synced; starting");
         std::uint32_t rtt_ms = 0;
@@ -1293,6 +1286,9 @@ void HostThread(std::uint32_t character,
         std::uint32_t commit_count = 0;
         bool got_commit_ack = false;
         while (!sNetplayStop.load() && std::chrono::steady_clock::now() < start_deadline) {
+            if (traversal.enabled && traversal.has_peer) {
+                SendTraversalPunch(socket_handle, peer_address, traversal.live_token);
+            }
             sendto(socket_handle, commit_message, static_cast<int>(std::strlen(commit_message)), 0,
                    reinterpret_cast<sockaddr*>(&peer_address), peer_length);
             commit_count++;
@@ -1337,6 +1333,13 @@ void HostThread(std::uint32_t character,
             continue;
         }
         SetPendingStart(start);
+        if (traversal.enabled && !traversal.live_token.empty()) {
+            SendTraversalPacket(socket_handle,
+                                traversal.server_address,
+                                std::string(kTraversalProtocol) + "|HOSTCLOSE|" + traversal.token);
+            traversal.has_session = false;
+            traversal.live_token.clear();
+        }
 
         while (!sNetplayStop.load()) {
             PollInputPackets(socket_handle);
@@ -1589,6 +1592,9 @@ void JoinThread(std::string ip,
         SetStatus("Waiting for host commit");
         bool got_commit = false;
         for (int attempt = 0; attempt < 240 && !sNetplayStop.load(); attempt++) {
+            if (use_traversal && traversal.has_host) {
+                SendTraversalPunch(socket_handle, host_address, traversal.token);
+            }
             sendto(socket_handle, go_ack_message, static_cast<int>(std::strlen(go_ack_message)), 0,
                    reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
 
@@ -1646,6 +1652,9 @@ void JoinThread(std::string ip,
         const auto start_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(start_delay_ms);
         std::uint32_t go_ack_count = 0;
         while (!sNetplayStop.load() && std::chrono::steady_clock::now() < start_deadline) {
+            if (use_traversal && traversal.has_host) {
+                SendTraversalPunch(socket_handle, host_address, traversal.token);
+            }
             sendto(socket_handle, commit_ack_message, static_cast<int>(std::strlen(commit_ack_message)), 0,
                    reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
             go_ack_count++;
