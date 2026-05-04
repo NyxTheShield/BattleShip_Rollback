@@ -405,6 +405,13 @@ static bool port_run_simulation_frame(unsigned int begin_host_frame, unsigned in
 		}
     }
 
+    if (allow_netplay_stall) {
+        const std::uint32_t timesync_sleep_us = rollback_netplay_consume_timesync_sleep_us();
+        if (timesync_sleep_us != 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(timesync_sleep_us));
+        }
+    }
+
     if (allow_netplay_stall && rollback_netplay_should_stall_frame()) {
         rollback_netplay_resend_local_input();
         std::this_thread::sleep_for(std::chrono::microseconds(rollback_netplay_get_pace_sleep_us()));

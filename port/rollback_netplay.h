@@ -34,6 +34,7 @@ bool rollback_netplay_get_record_netplay_replays();
 void rollback_netplay_begin_frame(std::uint32_t host_frame);
 bool rollback_netplay_should_stall_frame();
 std::uint32_t rollback_netplay_get_pace_sleep_us();
+std::uint32_t rollback_netplay_consume_timesync_sleep_us();
 void rollback_netplay_submit_last_local_input();
 void rollback_netplay_poll_synced_match_start();
 void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_t pad_stride);

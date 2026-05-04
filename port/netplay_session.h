@@ -46,6 +46,7 @@ void NetplaySubmitStateHash(std::uint32_t frame,
 bool NetplayGetRemotePad(std::uint32_t frame, std::uint32_t player_index, void* out_pad, std::size_t pad_size);
 bool NetplayGetLatestRemoteFrame(std::uint32_t player_index, std::uint32_t* out_frame);
 bool NetplayGetRemoteClockFrame(std::uint32_t player_index, std::uint32_t* out_frame);
+bool NetplayGetRemoteFrameAdvantage(std::uint32_t player_index, std::int32_t* out_advantage);
 void NetplayMarkPredictedPad(std::uint32_t frame, std::uint32_t player_index, const void* pad, std::size_t pad_size);
 bool NetplayConsumeMispredictFrame(std::uint32_t* out_frame);
 void NetplayDebugLog(const char* fmt, ...);

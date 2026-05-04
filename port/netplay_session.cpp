@@ -65,6 +65,7 @@ struct NetplayInputPacket {
     std::uint8_t pad[kNetplayMaxPadBytes];
     std::uint32_t clock_frame;
     std::uint32_t ack_frame;
+    std::int32_t frame_advantage;
 };
 #pragma pack(pop)
 
@@ -125,12 +126,14 @@ bool sNetplayLoggedFirstHashMismatch = false;
 bool sNetplayHasLatestRemoteFrame[2]{};
 bool sNetplayHasContiguousRemoteFrame[2]{};
 bool sNetplayHasRemoteClockFrame[2]{};
+bool sNetplayHasRemoteFrameAdvantage[2]{};
 bool sNetplayLastPingValid = false;
 bool sNetplayHasLocalAckFrame[2]{};
 std::uint32_t sNetplayMispredictFrame = 0;
 std::uint32_t sNetplayLatestRemoteFrame[2]{};
 std::uint32_t sNetplayContiguousRemoteFrame[2]{};
 std::uint32_t sNetplayRemoteClockFrame[2]{};
+std::int32_t sNetplayRemoteFrameAdvantage[2]{};
 std::uint32_t sNetplayLastPingMs = 0;
 std::uint32_t sNetplayLocalAckFrame[2]{};
 NetplayStartInfo sNetplayStart{};
@@ -617,7 +620,8 @@ NetplayInputPacket MakeInputPacket(std::uint32_t frame,
                                    const void* pad,
                                    std::size_t pad_size,
                                    std::uint32_t local_clock_frame,
-                                   std::uint32_t ack_frame)
+                                   std::uint32_t ack_frame,
+                                   std::int32_t frame_advantage)
 {
     NetplayInputPacket packet{};
     std::memcpy(packet.tag, "BNI1", 4);
@@ -628,7 +632,25 @@ NetplayInputPacket MakeInputPacket(std::uint32_t frame,
     std::memcpy(packet.pad, pad, std::min(pad_size, kNetplayMaxPadBytes));
     packet.clock_frame = htonl(local_clock_frame);
     packet.ack_frame = htonl(ack_frame);
+    packet.frame_advantage = htonl(static_cast<std::uint32_t>(frame_advantage));
     return packet;
+}
+
+std::int32_t CalculateLocalFrameAdvantageLocked(std::uint32_t player_index, std::uint32_t local_clock_frame)
+{
+    const std::uint32_t remote_player_index = (player_index == 0) ? 1u : 0u;
+    if (!sNetplayHasLatestRemoteFrame[remote_player_index]) {
+        return 0;
+    }
+
+    const std::uint32_t ping_frames = sNetplayLastPingValid
+        ? ((sNetplayLastPingMs * 60u) + 500u) / 1000u
+        : 0u;
+    const std::uint32_t estimated_remote_frame =
+        sNetplayLatestRemoteFrame[remote_player_index] + ping_frames;
+
+    return static_cast<std::int32_t>(estimated_remote_frame) -
+           static_cast<std::int32_t>(local_clock_frame);
 }
 
 void RefreshContiguousRemoteFrameLocked(std::uint32_t player_index, std::uint32_t received_frame)
@@ -666,6 +688,8 @@ void ClearInputHistory()
     std::memset(sNetplayContiguousRemoteFrame, 0, sizeof(sNetplayContiguousRemoteFrame));
     std::memset(sNetplayHasRemoteClockFrame, 0, sizeof(sNetplayHasRemoteClockFrame));
     std::memset(sNetplayRemoteClockFrame, 0, sizeof(sNetplayRemoteClockFrame));
+    std::memset(sNetplayHasRemoteFrameAdvantage, 0, sizeof(sNetplayHasRemoteFrameAdvantage));
+    std::memset(sNetplayRemoteFrameAdvantage, 0, sizeof(sNetplayRemoteFrameAdvantage));
     std::memset(sNetplayHasLocalAckFrame, 0, sizeof(sNetplayHasLocalAckFrame));
     std::memset(sNetplayLocalAckFrame, 0, sizeof(sNetplayLocalAckFrame));
     sNetplayHasMispredict = false;
@@ -719,6 +743,7 @@ void SendPendingLocalInputsLocked(std::uint32_t player_index,
     bool has_latest_local_frame = false;
     std::uint32_t first_pending_frame = 0;
     std::uint32_t ack_frame = kNetplayNoAckFrame;
+    std::int32_t frame_advantage = 0;
 
     {
         std::lock_guard<std::mutex> input_lock(sNetplayMutex);
@@ -726,6 +751,7 @@ void SendPendingLocalInputsLocked(std::uint32_t player_index,
             first_pending_frame = sNetplayLocalAckFrame[player_index] + 1;
         }
         ack_frame = OutgoingAckFrameLocked(player_index);
+        frame_advantage = CalculateLocalFrameAdvantageLocked(player_index, local_clock_frame);
 
         for (std::size_t index = 0; index < kNetplayInputHistory; index++) {
             const NetplayLocalInputSlot& local_slot = sNetplayLocalInputs[player_index][index];
@@ -765,7 +791,13 @@ void SendPendingLocalInputsLocked(std::uint32_t player_index,
         }
 
         const NetplayInputPacket packet =
-            MakeInputPacket(frame, player_index, local_slot.pad, local_slot.pad_size, local_clock_frame, ack_frame);
+            MakeInputPacket(frame,
+                            player_index,
+                            local_slot.pad,
+                            local_slot.pad_size,
+                            local_clock_frame,
+                            ack_frame,
+                            frame_advantage);
         const int sent = SendInputPacketLocked(packet, sizeof(packet));
         if (sent > 0) {
             sent_count++;
@@ -814,6 +846,10 @@ void StoreRemoteInput(const NetplayInputPacket& packet, std::size_t received_siz
     const std::uint32_t clock_frame = has_clock_frame ? ntohl(packet.clock_frame) : frame;
     const bool has_ack_frame = received_size >= (offsetof(NetplayInputPacket, ack_frame) + sizeof(packet.ack_frame));
     const std::uint32_t ack_frame = has_ack_frame ? ntohl(packet.ack_frame) : 0;
+    const bool has_frame_advantage =
+        received_size >= (offsetof(NetplayInputPacket, frame_advantage) + sizeof(packet.frame_advantage));
+    const std::int32_t frame_advantage =
+        has_frame_advantage ? static_cast<std::int32_t>(ntohl(packet.frame_advantage)) : 0;
     const std::uint32_t ack_player_index = (player_index == 0) ? 1u : 0u;
 
     std::lock_guard<std::mutex> lock(sNetplayMutex);
@@ -827,6 +863,10 @@ void StoreRemoteInput(const NetplayInputPacket& packet, std::size_t received_siz
         (!sNetplayHasRemoteClockFrame[player_index] || clock_frame > sNetplayRemoteClockFrame[player_index])) {
         sNetplayRemoteClockFrame[player_index] = clock_frame;
         sNetplayHasRemoteClockFrame[player_index] = true;
+    }
+    if (has_frame_advantage) {
+        sNetplayRemoteFrameAdvantage[player_index] = frame_advantage;
+        sNetplayHasRemoteFrameAdvantage[player_index] = true;
     }
 
     NetplayInputSlot& slot = InputSlot(frame, player_index);
@@ -842,12 +882,14 @@ void StoreRemoteInput(const NetplayInputPacket& packet, std::size_t received_siz
         sNetplayHasLatestRemoteFrame[player_index] = true;
         RefreshContiguousRemoteFrameLocked(player_index, frame);
         if (kNetplayVerboseInputLog) {
-            NetplayDebugLog("RD f=%u p=%u clk=%u ack=%s%u h=%08x b=%08x\n",
+            NetplayDebugLog("RD f=%u p=%u clk=%u ack=%s%u adv=%s%d h=%08x b=%08x\n",
                             frame,
                             player_index,
                             clock_frame,
                             has_ack_frame ? "" : "none/",
                             has_ack_frame ? ack_frame : 0,
+                            has_frame_advantage ? "" : "none/",
+                            has_frame_advantage ? frame_advantage : 0,
                             PadHash(packet.pad, pad_size),
                             PadHead(packet.pad, pad_size));
         }
@@ -871,12 +913,14 @@ void StoreRemoteInput(const NetplayInputPacket& packet, std::size_t received_siz
     sNetplayHasLatestRemoteFrame[player_index] = true;
     RefreshContiguousRemoteFrameLocked(player_index, frame);
     if (kNetplayVerboseInputLog || mismatched_prediction || conflicting_actual || (frame % 60) == 0) {
-        NetplayDebugLog("R f=%u p=%u clk=%u ack=%s%u cont=%s%u h=%08x b=%08x pred=%u mm=%u cf=%u\n",
+        NetplayDebugLog("R f=%u p=%u clk=%u ack=%s%u adv=%s%d cont=%s%u h=%08x b=%08x pred=%u mm=%u cf=%u\n",
                         frame,
                         player_index,
                         clock_frame,
                         has_ack_frame ? "" : "none/",
                         has_ack_frame ? ack_frame : 0,
+                        has_frame_advantage ? "" : "none/",
+                        has_frame_advantage ? frame_advantage : 0,
                         sNetplayHasContiguousRemoteFrame[player_index] ? "" : "none/",
                         sNetplayHasContiguousRemoteFrame[player_index] ? sNetplayContiguousRemoteFrame[player_index] : 0,
                         PadHash(packet.pad, pad_size),
@@ -2318,6 +2362,21 @@ bool NetplayGetRemoteClockFrame(std::uint32_t player_index, std::uint32_t* out_f
         return false;
     }
     *out_frame = sNetplayRemoteClockFrame[player_index];
+    return true;
+}
+
+bool NetplayGetRemoteFrameAdvantage(std::uint32_t player_index, std::int32_t* out_advantage)
+{
+    if (out_advantage == nullptr) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(sNetplayMutex);
+    player_index %= 2;
+    if (!sNetplayHasRemoteFrameAdvantage[player_index]) {
+        return false;
+    }
+    *out_advantage = sNetplayRemoteFrameAdvantage[player_index];
     return true;
 }
 
