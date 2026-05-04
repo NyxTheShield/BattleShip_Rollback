@@ -71,6 +71,10 @@ void RollbackStatsOverlay::Draw() {
                     stats.resim_passes,
                     stats.resim_failures,
                     stats.hash_mismatches);
+        ImGui::Text("STALL %u  streak %u  max %u",
+                    stats.pace_stalls,
+                    stats.pace_stall_streak,
+                    stats.pace_stall_max_streak);
     }
     ImGui::End();
 }

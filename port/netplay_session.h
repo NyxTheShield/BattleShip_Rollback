@@ -31,7 +31,12 @@ bool NetplayStartJoinTraversal(const char* code,
                                std::uint32_t frame_delay);
 void NetplayStopSession();
 bool NetplayConsumeStart(NetplayStartInfo* out_start);
-void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, const void* pad, std::size_t pad_size);
+void NetplaySubmitLocalPad(std::uint32_t frame,
+                           std::uint32_t player_index,
+                           const void* pad,
+                           std::size_t pad_size,
+                           std::uint32_t local_clock_frame);
+void NetplayResendLocalPads(std::uint32_t player_index, std::uint32_t local_clock_frame);
 bool NetplayGetLocalPad(std::uint32_t frame, std::uint32_t player_index, void* out_pad, std::size_t pad_size);
 void NetplaySubmitStateHash(std::uint32_t frame,
                             std::uint64_t state_hash,
@@ -40,6 +45,7 @@ void NetplaySubmitStateHash(std::uint32_t frame,
                             std::uint64_t p1_hash);
 bool NetplayGetRemotePad(std::uint32_t frame, std::uint32_t player_index, void* out_pad, std::size_t pad_size);
 bool NetplayGetLatestRemoteFrame(std::uint32_t player_index, std::uint32_t* out_frame);
+bool NetplayGetRemoteClockFrame(std::uint32_t player_index, std::uint32_t* out_frame);
 void NetplayMarkPredictedPad(std::uint32_t frame, std::uint32_t player_index, const void* pad, std::size_t pad_size);
 bool NetplayConsumeMispredictFrame(std::uint32_t* out_frame);
 void NetplayDebugLog(const char* fmt, ...);

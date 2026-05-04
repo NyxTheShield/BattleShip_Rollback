@@ -47,13 +47,13 @@ constexpr std::uint32_t kTraversalPort = 6364;
 constexpr const char* kTraversalProtocol = "N02TRAV1";
 constexpr std::size_t kNetplayInputHistory = 2048;
 constexpr std::size_t kNetplayMaxPadBytes = 64;
-constexpr std::uint32_t kNetplayRedundantInputFrames = 64;
+constexpr std::uint32_t kNetplayMaxPendingInputFrames = 512;
+constexpr std::uint32_t kNetplayMaxInputsPerPacketBurst = 64;
+constexpr std::uint32_t kNetplayOldestInputBurstCount = kNetplayMaxInputsPerPacketBurst / 2;
+constexpr std::uint32_t kNetplayNoAckFrame = UINT32_MAX;
 constexpr std::size_t kNetplayHashHistory = 512;
 constexpr bool kNetplayVerboseInputLog = false;
-constexpr std::size_t kNetplayMaxPacketBytes =
-    (sizeof(std::uint64_t) * 4 + sizeof(std::uint32_t) * 2 + 4 > 4 + sizeof(std::uint32_t) * 4 + kNetplayMaxPadBytes)
-        ? (sizeof(std::uint64_t) * 4 + sizeof(std::uint32_t) * 2 + 4)
-        : (4 + sizeof(std::uint32_t) * 4 + kNetplayMaxPadBytes);
+constexpr std::size_t kNetplayMaxPacketBytes = 256;
 
 #pragma pack(push, 1)
 struct NetplayInputPacket {
@@ -63,6 +63,8 @@ struct NetplayInputPacket {
     std::uint32_t player_index;
     std::uint32_t pad_size;
     std::uint8_t pad[kNetplayMaxPadBytes];
+    std::uint32_t clock_frame;
+    std::uint32_t ack_frame;
 };
 #pragma pack(pop)
 
@@ -121,10 +123,16 @@ bool sNetplayPeerValid = false;
 bool sNetplayHasMispredict = false;
 bool sNetplayLoggedFirstHashMismatch = false;
 bool sNetplayHasLatestRemoteFrame[2]{};
+bool sNetplayHasContiguousRemoteFrame[2]{};
+bool sNetplayHasRemoteClockFrame[2]{};
 bool sNetplayLastPingValid = false;
+bool sNetplayHasLocalAckFrame[2]{};
 std::uint32_t sNetplayMispredictFrame = 0;
 std::uint32_t sNetplayLatestRemoteFrame[2]{};
+std::uint32_t sNetplayContiguousRemoteFrame[2]{};
+std::uint32_t sNetplayRemoteClockFrame[2]{};
 std::uint32_t sNetplayLastPingMs = 0;
+std::uint32_t sNetplayLocalAckFrame[2]{};
 NetplayStartInfo sNetplayStart{};
 SocketHandle sNetplaySocket = kInvalidSocket;
 sockaddr_in sNetplayPeer{};
@@ -404,21 +412,37 @@ std::string NormalizeTraversalCode(const std::string& input)
     return compact;
 }
 
+void FormatAddress(const sockaddr_in& address, char* out_text, std::size_t out_size);
+
 bool SendTraversalPacket(SocketHandle socket_handle, const sockaddr_in& address, const std::string& message)
 {
-    return sendto(socket_handle,
-                  message.c_str(),
-                  static_cast<int>(message.size()),
-                  0,
-                  reinterpret_cast<const sockaddr*>(&address),
-                  sizeof(address)) > 0;
+    const int sent = sendto(socket_handle,
+                            message.c_str(),
+                            static_cast<int>(message.size()),
+                            0,
+                            reinterpret_cast<const sockaddr*>(&address),
+                            sizeof(address));
+    if (sent <= 0) {
+        char endpoint[96]{};
+        FormatAddress(address, endpoint, sizeof(endpoint));
+        NetplayDebugLog("TS fail to=%s err=%d msg=%.48s\n", endpoint, LastSocketError(), message.c_str());
+    }
+    return sent > 0;
 }
 
 void SendTraversalPunch(SocketHandle socket_handle, const sockaddr_in& address, const std::string& token)
 {
     if (token.empty()) {
+        NetplayDebugLog("PX skip empty_token\n");
         return;
     }
+    static std::uint32_t punch_log_count = 0;
+    if (punch_log_count < 10 || (punch_log_count % 50) == 0) {
+        char endpoint[96]{};
+        FormatAddress(address, endpoint, sizeof(endpoint));
+        NetplayDebugLog("PX to=%s n=%u\n", endpoint, punch_log_count);
+    }
+    punch_log_count++;
     const std::string message = std::string(kTraversalProtocol) + "|PUNCH|" + token;
     for (int index = 0; index < 10; index++) {
         SendTraversalPacket(socket_handle, address, message);
@@ -588,7 +612,12 @@ NetplayHashSlot& HashSlot(std::uint32_t frame)
     return sNetplayHashes[frame % kNetplayHashHistory];
 }
 
-NetplayInputPacket MakeInputPacket(std::uint32_t frame, std::uint32_t player_index, const void* pad, std::size_t pad_size)
+NetplayInputPacket MakeInputPacket(std::uint32_t frame,
+                                   std::uint32_t player_index,
+                                   const void* pad,
+                                   std::size_t pad_size,
+                                   std::uint32_t local_clock_frame,
+                                   std::uint32_t ack_frame)
 {
     NetplayInputPacket packet{};
     std::memcpy(packet.tag, "BNI1", 4);
@@ -597,7 +626,32 @@ NetplayInputPacket MakeInputPacket(std::uint32_t frame, std::uint32_t player_ind
     packet.player_index = htonl(player_index);
     packet.pad_size = htonl(static_cast<std::uint32_t>(std::min(pad_size, kNetplayMaxPadBytes)));
     std::memcpy(packet.pad, pad, std::min(pad_size, kNetplayMaxPadBytes));
+    packet.clock_frame = htonl(local_clock_frame);
+    packet.ack_frame = htonl(ack_frame);
     return packet;
+}
+
+void RefreshContiguousRemoteFrameLocked(std::uint32_t player_index, std::uint32_t received_frame)
+{
+    player_index %= 2;
+    if (!sNetplayHasContiguousRemoteFrame[player_index] && received_frame > 0) {
+        sNetplayContiguousRemoteFrame[player_index] = received_frame - 1;
+        sNetplayHasContiguousRemoteFrame[player_index] = true;
+    }
+
+    std::uint32_t next_frame = sNetplayHasContiguousRemoteFrame[player_index]
+        ? (sNetplayContiguousRemoteFrame[player_index] + 1)
+        : 0;
+
+    for (std::size_t checked = 0; checked < kNetplayInputHistory; checked++) {
+        const NetplayInputSlot& slot = InputSlot(next_frame, player_index);
+        if (!slot.has_actual || slot.frame != next_frame) {
+            break;
+        }
+        sNetplayContiguousRemoteFrame[player_index] = next_frame;
+        sNetplayHasContiguousRemoteFrame[player_index] = true;
+        next_frame++;
+    }
 }
 
 void ClearInputHistory()
@@ -608,6 +662,12 @@ void ClearInputHistory()
     std::memset(sNetplayHashes, 0, sizeof(sNetplayHashes));
     std::memset(sNetplayHasLatestRemoteFrame, 0, sizeof(sNetplayHasLatestRemoteFrame));
     std::memset(sNetplayLatestRemoteFrame, 0, sizeof(sNetplayLatestRemoteFrame));
+    std::memset(sNetplayHasContiguousRemoteFrame, 0, sizeof(sNetplayHasContiguousRemoteFrame));
+    std::memset(sNetplayContiguousRemoteFrame, 0, sizeof(sNetplayContiguousRemoteFrame));
+    std::memset(sNetplayHasRemoteClockFrame, 0, sizeof(sNetplayHasRemoteClockFrame));
+    std::memset(sNetplayRemoteClockFrame, 0, sizeof(sNetplayRemoteClockFrame));
+    std::memset(sNetplayHasLocalAckFrame, 0, sizeof(sNetplayHasLocalAckFrame));
+    std::memset(sNetplayLocalAckFrame, 0, sizeof(sNetplayLocalAckFrame));
     sNetplayHasMispredict = false;
     sNetplayMispredictFrame = 0;
     sNetplayLoggedFirstHashMismatch = false;
@@ -640,13 +700,135 @@ int SendInputPacketLocked(const NetplayInputPacket& packet, std::size_t packet_s
                   sizeof(sNetplayPeer));
 }
 
-void StoreRemoteInput(const NetplayInputPacket& packet)
+std::uint32_t OutgoingAckFrameLocked(std::uint32_t local_player_index)
+{
+    const std::uint32_t remote_player_index = (local_player_index == 0) ? 1u : 0u;
+    if (!sNetplayHasContiguousRemoteFrame[remote_player_index]) {
+        return kNetplayNoAckFrame;
+    }
+    return sNetplayContiguousRemoteFrame[remote_player_index];
+}
+
+void SendPendingLocalInputsLocked(std::uint32_t player_index,
+                                  std::uint32_t local_clock_frame,
+                                  std::uint32_t* out_sent_count,
+                                  std::uint32_t* out_failed_count)
+{
+    player_index %= 2;
+    std::uint32_t latest_local_frame = 0;
+    bool has_latest_local_frame = false;
+    std::uint32_t first_pending_frame = 0;
+    std::uint32_t ack_frame = kNetplayNoAckFrame;
+
+    {
+        std::lock_guard<std::mutex> input_lock(sNetplayMutex);
+        if (sNetplayHasLocalAckFrame[player_index]) {
+            first_pending_frame = sNetplayLocalAckFrame[player_index] + 1;
+        }
+        ack_frame = OutgoingAckFrameLocked(player_index);
+
+        for (std::size_t index = 0; index < kNetplayInputHistory; index++) {
+            const NetplayLocalInputSlot& local_slot = sNetplayLocalInputs[player_index][index];
+            if (!local_slot.has_input) {
+                continue;
+            }
+            if (!has_latest_local_frame || local_slot.frame > latest_local_frame) {
+                latest_local_frame = local_slot.frame;
+                has_latest_local_frame = true;
+            }
+        }
+    }
+
+    if (!has_latest_local_frame) {
+        return;
+    }
+
+    if (latest_local_frame >= kNetplayMaxPendingInputFrames &&
+        first_pending_frame < latest_local_frame - kNetplayMaxPendingInputFrames + 1) {
+        first_pending_frame = latest_local_frame - kNetplayMaxPendingInputFrames + 1;
+    }
+
+    std::uint32_t sent_count = 0;
+    std::uint32_t failed_count = 0;
+    auto send_pending_frame = [&](std::uint32_t frame) {
+        if (sent_count + failed_count >= kNetplayMaxInputsPerPacketBurst) {
+            return;
+        }
+        NetplayLocalInputSlot local_slot{};
+        {
+            std::lock_guard<std::mutex> input_lock(sNetplayMutex);
+            const NetplayLocalInputSlot& stored_slot = LocalInputSlot(frame, player_index);
+            if (!stored_slot.has_input || stored_slot.frame != frame) {
+                return;
+            }
+            local_slot = stored_slot;
+        }
+
+        const NetplayInputPacket packet =
+            MakeInputPacket(frame, player_index, local_slot.pad, local_slot.pad_size, local_clock_frame, ack_frame);
+        const int sent = SendInputPacketLocked(packet, sizeof(packet));
+        if (sent > 0) {
+            sent_count++;
+        } else {
+            failed_count++;
+        }
+    };
+
+    std::uint32_t oldest_sent_or_checked = first_pending_frame;
+    for (std::uint32_t frame = first_pending_frame;
+         frame <= latest_local_frame && sent_count + failed_count < kNetplayOldestInputBurstCount;
+         frame++) {
+        oldest_sent_or_checked = frame;
+        send_pending_frame(frame);
+    }
+
+    if (sent_count + failed_count < kNetplayMaxInputsPerPacketBurst &&
+        latest_local_frame > oldest_sent_or_checked) {
+        const std::uint32_t newest_budget = kNetplayMaxInputsPerPacketBurst - (sent_count + failed_count);
+        std::uint32_t newest_start = first_pending_frame;
+        if (latest_local_frame >= newest_budget - 1) {
+            newest_start = latest_local_frame - newest_budget + 1;
+        }
+        newest_start = std::max(newest_start, oldest_sent_or_checked + 1);
+        for (std::uint32_t frame = newest_start;
+             frame <= latest_local_frame && sent_count + failed_count < kNetplayMaxInputsPerPacketBurst;
+             frame++) {
+            send_pending_frame(frame);
+        }
+    }
+
+    if (out_sent_count != nullptr) {
+        *out_sent_count = sent_count;
+    }
+    if (out_failed_count != nullptr) {
+        *out_failed_count = failed_count;
+    }
+}
+
+void StoreRemoteInput(const NetplayInputPacket& packet, std::size_t received_size = 0)
 {
     const std::uint32_t frame = ntohl(packet.frame);
     const std::uint32_t player_index = ntohl(packet.player_index) % 2;
     const std::uint32_t pad_size = std::min<std::uint32_t>(ntohl(packet.pad_size), kNetplayMaxPadBytes);
+    const bool has_clock_frame = received_size >= (offsetof(NetplayInputPacket, clock_frame) + sizeof(packet.clock_frame));
+    const std::uint32_t clock_frame = has_clock_frame ? ntohl(packet.clock_frame) : frame;
+    const bool has_ack_frame = received_size >= (offsetof(NetplayInputPacket, ack_frame) + sizeof(packet.ack_frame));
+    const std::uint32_t ack_frame = has_ack_frame ? ntohl(packet.ack_frame) : 0;
+    const std::uint32_t ack_player_index = (player_index == 0) ? 1u : 0u;
 
     std::lock_guard<std::mutex> lock(sNetplayMutex);
+    if (has_ack_frame && ack_frame != kNetplayNoAckFrame &&
+        (!sNetplayHasLocalAckFrame[ack_player_index] || ack_frame > sNetplayLocalAckFrame[ack_player_index])) {
+        sNetplayLocalAckFrame[ack_player_index] = ack_frame;
+        sNetplayHasLocalAckFrame[ack_player_index] = true;
+    }
+
+    if (has_clock_frame &&
+        (!sNetplayHasRemoteClockFrame[player_index] || clock_frame > sNetplayRemoteClockFrame[player_index])) {
+        sNetplayRemoteClockFrame[player_index] = clock_frame;
+        sNetplayHasRemoteClockFrame[player_index] = true;
+    }
+
     NetplayInputSlot& slot = InputSlot(frame, player_index);
     const bool had_actual = slot.has_actual && slot.frame == frame;
     const bool duplicate_actual =
@@ -658,10 +840,14 @@ void StoreRemoteInput(const NetplayInputPacket& packet)
             sNetplayLatestRemoteFrame[player_index] = frame;
         }
         sNetplayHasLatestRemoteFrame[player_index] = true;
+        RefreshContiguousRemoteFrameLocked(player_index, frame);
         if (kNetplayVerboseInputLog) {
-            NetplayDebugLog("RD f=%u p=%u h=%08x b=%08x\n",
+            NetplayDebugLog("RD f=%u p=%u clk=%u ack=%s%u h=%08x b=%08x\n",
                             frame,
                             player_index,
+                            clock_frame,
+                            has_ack_frame ? "" : "none/",
+                            has_ack_frame ? ack_frame : 0,
                             PadHash(packet.pad, pad_size),
                             PadHead(packet.pad, pad_size));
         }
@@ -683,10 +869,16 @@ void StoreRemoteInput(const NetplayInputPacket& packet)
         sNetplayLatestRemoteFrame[player_index] = frame;
     }
     sNetplayHasLatestRemoteFrame[player_index] = true;
+    RefreshContiguousRemoteFrameLocked(player_index, frame);
     if (kNetplayVerboseInputLog || mismatched_prediction || conflicting_actual || (frame % 60) == 0) {
-        NetplayDebugLog("R f=%u p=%u h=%08x b=%08x pred=%u mm=%u cf=%u\n",
+        NetplayDebugLog("R f=%u p=%u clk=%u ack=%s%u cont=%s%u h=%08x b=%08x pred=%u mm=%u cf=%u\n",
                         frame,
                         player_index,
+                        clock_frame,
+                        has_ack_frame ? "" : "none/",
+                        has_ack_frame ? ack_frame : 0,
+                        sNetplayHasContiguousRemoteFrame[player_index] ? "" : "none/",
+                        sNetplayHasContiguousRemoteFrame[player_index] ? sNetplayContiguousRemoteFrame[player_index] : 0,
                         PadHash(packet.pad, pad_size),
                         PadHead(packet.pad, pad_size),
                         had_prediction ? 1 : 0,
@@ -786,7 +978,7 @@ void PollInputPackets(SocketHandle socket_handle)
                 received < static_cast<int>(offsetof(NetplayInputPacket, pad) + pad_size)) {
                 continue;
             }
-            StoreRemoteInput(*input_packet);
+            StoreRemoteInput(*input_packet, static_cast<std::size_t>(received));
         } else if (received >= static_cast<int>(sizeof(NetplayHashPacket)) &&
                    std::memcmp(packet_buffer, "BNH1", 4) == 0) {
             auto* hash_packet = reinterpret_cast<NetplayHashPacket*>(packet_buffer);
@@ -1182,7 +1374,7 @@ void HostThread(std::uint32_t character,
                 if (ack_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
                     auto* input_packet = reinterpret_cast<NetplayInputPacket*>(ack_buffer);
                     if (std::memcmp(input_packet->tag, "BNI1", 4) == 0) {
-                        StoreRemoteInput(*input_packet);
+                        StoreRemoteInput(*input_packet, static_cast<std::size_t>(ack_received));
                     }
                 }
             }
@@ -1216,6 +1408,9 @@ void HostThread(std::uint32_t character,
             }
             sendto(socket_handle, go_message, static_cast<int>(std::strlen(go_message)), 0,
                    reinterpret_cast<sockaddr*>(&peer_address), peer_length);
+            if (attempt < 5 || (attempt % 30) == 0) {
+                NetplayDebugLog("HS go attempt=%d\n", attempt);
+            }
 
             for (int drain_count = 0; drain_count < 64 && !sNetplayStop.load(); drain_count++) {
                 char go_ack_buffer[256]{};
@@ -1243,7 +1438,7 @@ void HostThread(std::uint32_t character,
                 if (go_ack_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
                     auto* input_packet = reinterpret_cast<NetplayInputPacket*>(go_ack_buffer);
                     if (std::memcmp(input_packet->tag, "BNI1", 4) == 0) {
-                        StoreRemoteInput(*input_packet);
+                        StoreRemoteInput(*input_packet, static_cast<std::size_t>(go_ack_received));
                     }
                 }
             }
@@ -1267,6 +1462,7 @@ void HostThread(std::uint32_t character,
             rtt_ms = static_cast<std::uint32_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(go_ack_time - first_go_send_time).count());
         }
+        SetLastPing(rtt_ms, rtt_ms != 0);
         const std::uint32_t commit_delay_ms = traversal.enabled ? kTraversalStartDelayMs : kNetplayStartDelayMs;
         const std::uint32_t host_wait_ms = commit_delay_ms;
         char commit_message[128]{};
@@ -1284,6 +1480,7 @@ void HostThread(std::uint32_t character,
         NetplayDebugLog("GO rtt=%u commit=%u wait=%u\n", rtt_ms, commit_delay_ms, host_wait_ms);
         const auto start_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(host_wait_ms);
         std::uint32_t commit_count = 0;
+        std::uint32_t commit_rx_log_count = 0;
         bool got_commit_ack = false;
         while (!sNetplayStop.load() && std::chrono::steady_clock::now() < start_deadline) {
             if (traversal.enabled && traversal.has_peer) {
@@ -1292,6 +1489,9 @@ void HostThread(std::uint32_t character,
             sendto(socket_handle, commit_message, static_cast<int>(std::strlen(commit_message)), 0,
                    reinterpret_cast<sockaddr*>(&peer_address), peer_length);
             commit_count++;
+            if (commit_count <= 5 || (commit_count % 60) == 0) {
+                NetplayDebugLog("HS commit n=%u ack=%u\n", commit_count, got_commit_ack ? 1 : 0);
+            }
 
             for (int drain_count = 0; drain_count < 64 && !sNetplayStop.load(); drain_count++) {
                 char commit_ack_buffer[256]{};
@@ -1312,27 +1512,48 @@ void HostThread(std::uint32_t character,
                 }
                 commit_ack_buffer[commit_ack_received] = '\0';
                 if (ParseCommitAck(commit_ack_buffer, start_nonce)) {
+                    NetplayDebugLog("GC commitack n=%u drain=%d\n", commit_count, drain_count);
                     got_commit_ack = true;
                     continue;
                 }
                 if (ParseGoAck(commit_ack_buffer, start_nonce)) {
+                    if (commit_rx_log_count < 10 || (commit_rx_log_count % 60) == 0) {
+                        NetplayDebugLog("GC goack n=%u drain=%d\n", commit_count, drain_count);
+                    }
+                    commit_rx_log_count++;
                     continue;
                 }
                 if (commit_ack_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
                     auto* input_packet = reinterpret_cast<NetplayInputPacket*>(commit_ack_buffer);
                     if (std::memcmp(input_packet->tag, "BNI1", 4) == 0) {
-                        StoreRemoteInput(*input_packet);
+                        StoreRemoteInput(*input_packet, static_cast<std::size_t>(commit_ack_received));
+                    } else if (commit_rx_log_count < 10 || (commit_rx_log_count % 60) == 0) {
+                        NetplayDebugLog("GC bad n=%u drain=%d bytes=%d msg=%.48s\n",
+                                        commit_count,
+                                        drain_count,
+                                        commit_ack_received,
+                                        commit_ack_buffer);
+                        commit_rx_log_count++;
                     }
+                } else if (commit_rx_log_count < 10 || (commit_rx_log_count % 60) == 0) {
+                    NetplayDebugLog("GC bad n=%u drain=%d bytes=%d msg=%.48s\n",
+                                    commit_count,
+                                    drain_count,
+                                    commit_ack_received,
+                                    commit_ack_buffer);
+                    commit_rx_log_count++;
                 }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
         NetplayDebugLog("GC n=%u ack=%d\n", commit_count, got_commit_ack ? 1 : 0);
         if (!got_commit_ack) {
+            NetplayDebugLog("GC timeout n=%u\n", commit_count);
             SetStatus("Waiting for connection");
             continue;
         }
         SetPendingStart(start);
+        NetplayDebugLog("GS pending_start\n");
         if (traversal.enabled && !traversal.live_token.empty()) {
             SendTraversalPacket(socket_handle,
                                 traversal.server_address,
@@ -1518,7 +1739,7 @@ void JoinThread(std::string ip,
                    std::memcmp(buffer, "BNI1", 4) == 0) {
             auto* input_packet = reinterpret_cast<NetplayInputPacket*>(buffer);
             if (ntohl(input_packet->magic) == kNetplayMagic) {
-                StoreRemoteInput(*input_packet);
+                StoreRemoteInput(*input_packet, static_cast<std::size_t>(received));
             }
             continue;
         } else if (received >= static_cast<int>(sizeof(NetplayHashPacket)) &&
@@ -1547,6 +1768,9 @@ void JoinThread(std::string ip,
         for (int attempt = 0; !got_go && attempt < 120 && !sNetplayStop.load(); attempt++) {
             sendto(socket_handle, ack_message, static_cast<int>(std::strlen(ack_message)), 0,
                    reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
+            if (attempt < 5 || (attempt % 30) == 0) {
+                NetplayDebugLog("CS ack attempt=%d\n", attempt);
+            }
 
             char go_buffer[256]{};
             sockaddr_in go_address{};
@@ -1576,7 +1800,7 @@ void JoinThread(std::string ip,
                 if (go_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
                     auto* input_packet = reinterpret_cast<NetplayInputPacket*>(go_buffer);
                     if (std::memcmp(input_packet->tag, "BNI1", 4) == 0) {
-                        StoreRemoteInput(*input_packet);
+                        StoreRemoteInput(*input_packet, static_cast<std::size_t>(go_received));
                     }
                 }
             }
@@ -1591,12 +1815,16 @@ void JoinThread(std::string ip,
 
         SetStatus("Waiting for host commit");
         bool got_commit = false;
+        std::uint32_t commit_rx_log_count = 0;
         for (int attempt = 0; attempt < 240 && !sNetplayStop.load(); attempt++) {
             if (use_traversal && traversal.has_host) {
                 SendTraversalPunch(socket_handle, host_address, traversal.token);
             }
             sendto(socket_handle, go_ack_message, static_cast<int>(std::strlen(go_ack_message)), 0,
                    reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
+            if (attempt < 5 || (attempt % 60) == 0) {
+                NetplayDebugLog("CS goack attempt=%d\n", attempt);
+            }
 
             char commit_buffer[256]{};
             sockaddr_in commit_address{};
@@ -1624,13 +1852,29 @@ void JoinThread(std::string ip,
                 }
                 std::uint32_t duplicate_go_delay_ms = 0;
                 if (ParseGo(commit_buffer, start_nonce, &duplicate_go_delay_ms)) {
+                    if (commit_rx_log_count < 10 || (commit_rx_log_count % 60) == 0) {
+                        NetplayDebugLog("JC go attempt=%d wait=%u\n", attempt, duplicate_go_delay_ms);
+                    }
+                    commit_rx_log_count++;
                     continue;
                 }
                 if (commit_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
                     auto* input_packet = reinterpret_cast<NetplayInputPacket*>(commit_buffer);
                     if (std::memcmp(input_packet->tag, "BNI1", 4) == 0) {
-                        StoreRemoteInput(*input_packet);
+                        StoreRemoteInput(*input_packet, static_cast<std::size_t>(commit_received));
+                    } else if (commit_rx_log_count < 10 || (commit_rx_log_count % 60) == 0) {
+                        NetplayDebugLog("JC bad attempt=%d bytes=%d msg=%.48s\n",
+                                        attempt,
+                                        commit_received,
+                                        commit_buffer);
+                        commit_rx_log_count++;
                     }
+                } else if (commit_rx_log_count < 10 || (commit_rx_log_count % 60) == 0) {
+                    NetplayDebugLog("JC bad attempt=%d bytes=%d msg=%.48s\n",
+                                    attempt,
+                                    commit_received,
+                                    commit_buffer);
+                    commit_rx_log_count++;
                 }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
@@ -1658,6 +1902,9 @@ void JoinThread(std::string ip,
             sendto(socket_handle, commit_ack_message, static_cast<int>(std::strlen(commit_ack_message)), 0,
                    reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
             go_ack_count++;
+            if (go_ack_count <= 5 || (go_ack_count % 60) == 0) {
+                NetplayDebugLog("CS commitack n=%u\n", go_ack_count);
+            }
 
             char countdown_buffer[256]{};
             sockaddr_in countdown_address{};
@@ -1689,7 +1936,7 @@ void JoinThread(std::string ip,
                 if (countdown_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
                     auto* input_packet = reinterpret_cast<NetplayInputPacket*>(countdown_buffer);
                     if (std::memcmp(input_packet->tag, "BNI1", 4) == 0) {
-                        StoreRemoteInput(*input_packet);
+                        StoreRemoteInput(*input_packet, static_cast<std::size_t>(countdown_received));
                     }
                 }
             }
@@ -1698,6 +1945,7 @@ void JoinThread(std::string ip,
         }
         NetplayDebugLog("JA n=%u\n", go_ack_count);
         SetPendingStart(start);
+        NetplayDebugLog("JS pending_start\n");
 
         while (!sNetplayStop.load()) {
             PollInputPackets(socket_handle);
@@ -1844,7 +2092,11 @@ bool NetplayConsumeStart(NetplayStartInfo* out_start)
     return true;
 }
 
-void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, const void* pad, std::size_t pad_size)
+void NetplaySubmitLocalPad(std::uint32_t frame,
+                           std::uint32_t player_index,
+                           const void* pad,
+                           std::size_t pad_size,
+                           std::uint32_t local_clock_frame)
 {
     if (pad == nullptr || pad_size == 0) {
         return;
@@ -1872,40 +2124,36 @@ void NetplaySubmitLocalPad(std::uint32_t frame, std::uint32_t player_index, cons
 
     std::uint32_t sent_count = 0;
     std::uint32_t failed_count = 0;
-    for (std::uint32_t history_index = 0; history_index < kNetplayRedundantInputFrames; history_index++) {
-        if (frame < history_index) {
-            break;
-        }
-        const std::uint32_t send_frame = frame - history_index;
-        NetplayLocalInputSlot local_slot{};
-        {
-            std::lock_guard<std::mutex> input_lock(sNetplayMutex);
-            const NetplayLocalInputSlot& stored_slot = LocalInputSlot(send_frame, player_index);
-            if (!stored_slot.has_input || stored_slot.frame != send_frame) {
-                continue;
-            }
-            local_slot = stored_slot;
-        }
-
-        const NetplayInputPacket packet = MakeInputPacket(send_frame, player_index, local_slot.pad, local_slot.pad_size);
-        const std::size_t packet_size = offsetof(NetplayInputPacket, pad) + local_slot.pad_size;
-        const int sent = SendInputPacketLocked(packet, packet_size);
-        if (sent > 0) {
-            sent_count++;
-        } else {
-            failed_count++;
-        }
-    }
+    SendPendingLocalInputsLocked(player_index, local_clock_frame, &sent_count, &failed_count);
 
     if ((frame % 60) == 0 || failed_count != 0 || sent_count == 0) {
-        NetplayDebugLog("S f=%u p=%u h=%08x b=%08x sent=%u fail=%u red=%u\n",
+        NetplayDebugLog("S f=%u p=%u h=%08x b=%08x sent=%u fail=%u cap=%u\n",
                         frame,
                         player_index,
                         PadHash(pad, clamped_pad_size),
                         PadHead(pad, clamped_pad_size),
                         sent_count,
                         failed_count,
-                        kNetplayRedundantInputFrames);
+                        kNetplayMaxInputsPerPacketBurst);
+    }
+}
+
+void NetplayResendLocalPads(std::uint32_t player_index, std::uint32_t local_clock_frame)
+{
+    std::lock_guard<std::mutex> lock(sNetplaySocketMutex);
+    if (sNetplaySocket == kInvalidSocket || !sNetplayPeerValid) {
+        return;
+    }
+
+    std::uint32_t sent_count = 0;
+    std::uint32_t failed_count = 0;
+    SendPendingLocalInputsLocked(player_index, local_clock_frame, &sent_count, &failed_count);
+    if (failed_count != 0 || (kNetplayVerboseInputLog && sent_count != 0)) {
+        NetplayDebugLog("SR p=%u clk=%u sent=%u fail=%u\n",
+                        player_index,
+                        local_clock_frame,
+                        sent_count,
+                        failed_count);
     }
 }
 
@@ -2051,10 +2299,25 @@ bool NetplayGetLatestRemoteFrame(std::uint32_t player_index, std::uint32_t* out_
 
     std::lock_guard<std::mutex> lock(sNetplayMutex);
     player_index %= 2;
-    if (!sNetplayHasLatestRemoteFrame[player_index]) {
+    if (!sNetplayHasContiguousRemoteFrame[player_index]) {
         return false;
     }
-    *out_frame = sNetplayLatestRemoteFrame[player_index];
+    *out_frame = sNetplayContiguousRemoteFrame[player_index];
+    return true;
+}
+
+bool NetplayGetRemoteClockFrame(std::uint32_t player_index, std::uint32_t* out_frame)
+{
+    if (out_frame == nullptr) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(sNetplayMutex);
+    player_index %= 2;
+    if (!sNetplayHasRemoteClockFrame[player_index]) {
+        return false;
+    }
+    *out_frame = sNetplayRemoteClockFrame[player_index];
     return true;
 }
 

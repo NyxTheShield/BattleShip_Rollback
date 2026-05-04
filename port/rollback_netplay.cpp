@@ -40,6 +40,7 @@ int port_diag_start_rollback_vs_battle(int p1_kind, int p2_kind, int stocks);
 namespace {
 
 constexpr std::size_t kRollbackInputHistorySize = 120;
+constexpr std::size_t kRollbackPendingRecordHistorySize = 8192;
 
 struct RollbackFrameSlot {
     bool has_input;
@@ -120,14 +121,22 @@ struct RollbackNetplayState {
     std::uint32_t netplay_hash_audit_until;
     std::uint32_t netplay_debug_input_log_start;
     std::uint32_t netplay_debug_input_log_end;
-    bool netplay_has_local_input_producer_host_frame;
-    std::uint32_t netplay_local_input_producer_host_frame;
-    std::uint32_t netplay_local_input_producer_frame;
+    bool netplay_has_local_input_submit_frame;
+    std::uint32_t netplay_last_local_input_submit_frame;
+    bool netplay_has_local_input_producer_frame;
+    std::uint32_t netplay_next_local_input_producer_frame;
+    bool netplay_has_last_physical_local_pad;
+    std::uint8_t netplay_last_physical_local_pad[kRollbackMaxPadBytes];
+    std::size_t netplay_last_physical_local_pad_size;
     bool record_netplay_replays;
     std::uint8_t netplay_last_remote_pad[kRollbackMaxPadBytes];
     bool netplay_has_last_remote_pad;
     bool netplay_has_pace_stall_log_frame;
     std::uint32_t netplay_last_pace_stall_log_frame;
+    std::uint32_t netplay_pace_stalls;
+    std::uint32_t netplay_pace_stall_streak;
+    std::uint32_t netplay_pace_stall_max_streak;
+    std::uint32_t netplay_pace_sleep_us;
     std::ofstream record_file;
     std::string active_replay_path;
     std::vector<RollbackReplayFrame> playback_frames;
@@ -137,7 +146,7 @@ struct RollbackNetplayState {
     bool rollback_recovery_valid;
     std::uint32_t rollback_recovery_frame;
     RollbackFrameSlot frames[kRollbackInputHistorySize];
-    RollbackPendingReplayFrame pending_record_frames[kRollbackInputHistorySize];
+    RollbackPendingReplayFrame pending_record_frames[kRollbackPendingRecordHistorySize];
 };
 
 RollbackNetplayState sRollbackNetplay;
@@ -170,11 +179,28 @@ constexpr std::uint32_t kRollbackHashMismatchLogLimit = 20;
 constexpr std::uint32_t kRollbackPlaybackInputLeadFrames = 0;
 constexpr std::uint32_t kRollbackCrashLogPreTargetFrames = 10;
 constexpr std::uint32_t kRollbackCrashLogPostTargetFrames = 10;
-constexpr std::uint32_t kNetplayMaxPredictionFrames = 10;
+constexpr std::uint32_t kNetplayMaxPredictionFrames = 15;
+constexpr std::uint32_t kNetplayHardPredictionStallFrames = 60;
+constexpr std::uint32_t kNetplayClockDriftStallFrames = 45;
+constexpr std::uint32_t kNetplayHardClockDriftStallFrames = 90;
+constexpr std::uint32_t kNetplayBaseSameFramePaceStalls = 2;
+constexpr std::uint32_t kNetplayMaxSameFramePaceStalls = 10;
+constexpr std::uint32_t kNetplayBasePaceSleepUs = 1000;
+constexpr std::uint32_t kNetplayMaxPaceSleepUs = 4000;
 constexpr std::uint32_t kRollbackReplayCommitDelayFrames = kNetplayMaxPredictionFrames;
 constexpr bool kNetplayVerboseInputLog = false;
 
 void rollback_reset_pending_record_frames();
+
+std::uint32_t rollback_record_commit_delay_frames()
+{
+    if (!sRollbackNetplay.netplay_match_active) {
+        return kRollbackReplayCommitDelayFrames;
+    }
+
+    return std::max(kRollbackReplayCommitDelayFrames,
+                    sRollbackNetplay.netplay_frame_delay + kNetplayMaxPredictionFrames + 2u);
+}
 
 bool rollback_trace_equal_except_rng(const RollbackStateTrace& expected, const RollbackStateTrace& actual)
 {
@@ -550,6 +576,11 @@ std::uint32_t rollback_slot_index(std::uint32_t frame)
     return frame % kRollbackInputHistorySize;
 }
 
+std::uint32_t rollback_pending_record_slot_index(std::uint32_t frame)
+{
+    return frame % kRollbackPendingRecordHistorySize;
+}
+
 RollbackFrameSlot& rollback_slot_for_frame(std::uint32_t frame)
 {
     return sRollbackNetplay.frames[rollback_slot_index(frame)];
@@ -671,7 +702,7 @@ bool rollback_get_pending_record_frame(std::uint32_t frame, const RollbackPendin
     }
 
     const RollbackPendingReplayFrame& pending_frame =
-        sRollbackNetplay.pending_record_frames[rollback_slot_index(frame)];
+        sRollbackNetplay.pending_record_frames[rollback_pending_record_slot_index(frame)];
     if (!pending_frame.valid || pending_frame.frame != frame) {
         return false;
     }
@@ -687,7 +718,7 @@ void rollback_store_pending_record_frame(std::uint32_t frame,
                                          bool has_predicted_netplay_input)
 {
     RollbackPendingReplayFrame& pending_frame =
-        sRollbackNetplay.pending_record_frames[rollback_slot_index(frame)];
+        sRollbackNetplay.pending_record_frames[rollback_pending_record_slot_index(frame)];
 
     pending_frame.valid = true;
     pending_frame.has_predicted_netplay_input = has_predicted_netplay_input;
@@ -755,17 +786,28 @@ bool rollback_pending_frame_is_confirmed(const RollbackPendingReplayFrame& pendi
                        kRollbackMaxPadBytes) == 0;
 }
 
-void rollback_commit_recording_frames(std::uint32_t commit_through_frame)
+void rollback_commit_recording_frames(std::uint32_t commit_through_frame, bool require_confirmed = true)
 {
     if (!sRollbackNetplay.recording_active || sRollbackNetplay.next_record_commit_frame == UINT32_MAX) {
         return;
     }
 
+    std::uint32_t forced_unconfirmed_logs = 0;
     while (sRollbackNetplay.next_record_commit_frame <= commit_through_frame) {
         const RollbackPendingReplayFrame* pending_frame = nullptr;
-        if (!rollback_get_pending_record_frame(sRollbackNetplay.next_record_commit_frame, &pending_frame) ||
-            !rollback_pending_frame_is_confirmed(*pending_frame)) {
+        if (!rollback_get_pending_record_frame(sRollbackNetplay.next_record_commit_frame, &pending_frame)) {
             return;
+        }
+
+        if (!rollback_pending_frame_is_confirmed(*pending_frame)) {
+            if (require_confirmed) {
+                return;
+            }
+            if (forced_unconfirmed_logs < 8) {
+                rollback_log("SSB64 rollback replay: force-writing unconfirmed frame %u on close\n",
+                             sRollbackNetplay.next_record_commit_frame);
+                forced_unconfirmed_logs++;
+            }
         }
 
         if (rollback_write_replay_frame_data(pending_frame->replay_frame)) {
@@ -817,7 +859,7 @@ void rollback_close_recording()
     }
 
     if (sRollbackNetplay.last_pending_record_frame != UINT32_MAX) {
-        rollback_commit_recording_frames(sRollbackNetplay.last_pending_record_frame);
+        rollback_commit_recording_frames(sRollbackNetplay.last_pending_record_frame, false);
     }
 
     RollbackReplayHeader header = rollback_make_replay_header(sRollbackNetplay.last_recorded_frame == UINT32_MAX ? 0 : sRollbackNetplay.last_recorded_frame + 1);
@@ -852,12 +894,20 @@ void rollback_reset_session_modes()
     sRollbackNetplay.netplay_frame_delay = 0;
     sRollbackNetplay.netplay_hash_audit_until = 0;
     sRollbackNetplay.netplay_has_last_remote_pad = false;
-    sRollbackNetplay.netplay_has_local_input_producer_host_frame = false;
-    sRollbackNetplay.netplay_local_input_producer_host_frame = 0;
-    sRollbackNetplay.netplay_local_input_producer_frame = 0;
+    sRollbackNetplay.netplay_has_local_input_submit_frame = false;
+    sRollbackNetplay.netplay_last_local_input_submit_frame = UINT32_MAX;
+    sRollbackNetplay.netplay_has_local_input_producer_frame = false;
+    sRollbackNetplay.netplay_next_local_input_producer_frame = 0;
+    sRollbackNetplay.netplay_has_last_physical_local_pad = false;
+    sRollbackNetplay.netplay_last_physical_local_pad_size = 0;
     sRollbackNetplay.netplay_has_pace_stall_log_frame = false;
     sRollbackNetplay.netplay_last_pace_stall_log_frame = UINT32_MAX;
+    sRollbackNetplay.netplay_pace_stalls = 0;
+    sRollbackNetplay.netplay_pace_stall_streak = 0;
+    sRollbackNetplay.netplay_pace_stall_max_streak = 0;
+    sRollbackNetplay.netplay_pace_sleep_us = kNetplayBasePaceSleepUs;
     std::memset(sRollbackNetplay.netplay_last_remote_pad, 0, sizeof(sRollbackNetplay.netplay_last_remote_pad));
+    std::memset(sRollbackNetplay.netplay_last_physical_local_pad, 0, sizeof(sRollbackNetplay.netplay_last_physical_local_pad));
     sRollbackNetplay.playback_frames.clear();
     sRollbackNetplay.active_replay_path.clear();
     sRollbackNetplay.last_recorded_frame = UINT32_MAX;
@@ -1246,6 +1296,9 @@ extern "C" RollbackNetplayStats rollback_netplay_get_stats(void)
         sRollbackNetplay.rollback_simulation_passes,
         sRollbackNetplay.rollback_simulation_failures,
         sRollbackNetplay.playback_hash_mismatches,
+        sRollbackNetplay.netplay_pace_stalls,
+        sRollbackNetplay.netplay_pace_stall_streak,
+        sRollbackNetplay.netplay_pace_stall_max_streak,
     };
 }
 
@@ -1298,10 +1351,18 @@ void rollback_netplay_init()
     sRollbackNetplay.netplay_frame_delay = 0;
     sRollbackNetplay.record_netplay_replays = false;
     sRollbackNetplay.netplay_has_last_remote_pad = false;
-    sRollbackNetplay.netplay_has_local_input_producer_host_frame = false;
-    sRollbackNetplay.netplay_local_input_producer_host_frame = 0;
-    sRollbackNetplay.netplay_local_input_producer_frame = 0;
+    sRollbackNetplay.netplay_has_local_input_submit_frame = false;
+    sRollbackNetplay.netplay_last_local_input_submit_frame = UINT32_MAX;
+    sRollbackNetplay.netplay_has_local_input_producer_frame = false;
+    sRollbackNetplay.netplay_next_local_input_producer_frame = 0;
+    sRollbackNetplay.netplay_has_last_physical_local_pad = false;
+    sRollbackNetplay.netplay_last_physical_local_pad_size = 0;
+    sRollbackNetplay.netplay_pace_stalls = 0;
+    sRollbackNetplay.netplay_pace_stall_streak = 0;
+    sRollbackNetplay.netplay_pace_stall_max_streak = 0;
+    sRollbackNetplay.netplay_pace_sleep_us = kNetplayBasePaceSleepUs;
     std::memset(sRollbackNetplay.netplay_last_remote_pad, 0, sizeof(sRollbackNetplay.netplay_last_remote_pad));
+    std::memset(sRollbackNetplay.netplay_last_physical_local_pad, 0, sizeof(sRollbackNetplay.netplay_last_physical_local_pad));
     sRollbackNetplay.last_recorded_frame = UINT32_MAX;
     rollback_reset_pending_record_frames();
     sRollbackNetplay.recording_active = false;
@@ -1474,47 +1535,248 @@ bool rollback_netplay_should_stall_frame()
         !sRollbackNetplay.netplay_match_active ||
         sRollbackNetplay.rollback_simulation_active ||
         !ssb64::NetplayIsMatchActive()) {
+        sRollbackNetplay.netplay_pace_stall_streak = 0;
+        sRollbackNetplay.netplay_pace_sleep_us = kNetplayBasePaceSleepUs;
         return false;
     }
 
     const std::uint32_t local_player_index = sRollbackNetplay.netplay_local_player_index;
     const std::uint32_t remote_player_index = (local_player_index == 0) ? 1u : 0u;
-    std::uint32_t latest_remote_frame = 0;
+    std::uint32_t latest_remote_input_frame = 0;
+    const bool has_remote_input =
+        ssb64::NetplayGetLatestRemoteFrame(remote_player_index, &latest_remote_input_frame);
+    std::uint32_t remote_clock_frame = 0;
+    const bool has_remote_clock =
+        ssb64::NetplayGetRemoteClockFrame(remote_player_index, &remote_clock_frame);
 
-    if (!ssb64::NetplayGetLatestRemoteFrame(remote_player_index, &latest_remote_frame)) {
-        if (sRollbackNetplay.battle_frame <= kNetplayMaxPredictionFrames) {
-            return false;
-        }
+    const std::uint32_t prediction_debt =
+        (has_remote_input && sRollbackNetplay.battle_frame > latest_remote_input_frame)
+            ? (sRollbackNetplay.battle_frame - latest_remote_input_frame)
+            : 0;
+    const std::uint32_t clock_delta =
+        (has_remote_clock && sRollbackNetplay.battle_frame > remote_clock_frame)
+            ? (sRollbackNetplay.battle_frame - remote_clock_frame)
+            : 0;
+
+    const bool input_debt_stall =
+        has_remote_input && prediction_debt > kNetplayMaxPredictionFrames;
+    const bool missing_input_stall =
+        !has_remote_input &&
+        sRollbackNetplay.battle_frame >
+            (sRollbackNetplay.netplay_frame_delay + kNetplayMaxPredictionFrames);
+    const bool clock_drift_stall =
+        has_remote_clock && clock_delta > kNetplayClockDriftStallFrames;
+    const bool hard_stall =
+        (has_remote_input && prediction_debt > kNetplayHardPredictionStallFrames) ||
+        (has_remote_clock && clock_delta > kNetplayHardClockDriftStallFrames);
+
+    const std::uint32_t prediction_overage =
+        (has_remote_input && prediction_debt > kNetplayMaxPredictionFrames)
+            ? (prediction_debt - kNetplayMaxPredictionFrames)
+            : 0;
+    const std::uint32_t clock_overage =
+        (has_remote_clock && clock_delta > kNetplayClockDriftStallFrames)
+            ? (clock_delta - kNetplayClockDriftStallFrames)
+            : 0;
+    const std::uint32_t pace_overage = std::max(prediction_overage, clock_overage);
+    const std::uint32_t same_frame_stall_budget =
+        std::min(kNetplayMaxSameFramePaceStalls,
+                 kNetplayBaseSameFramePaceStalls + (pace_overage / 16));
+    const std::uint32_t pace_sleep_us =
+        std::min(kNetplayMaxPaceSleepUs,
+                 kNetplayBasePaceSleepUs + (pace_overage * 100));
+    sRollbackNetplay.netplay_pace_sleep_us = pace_sleep_us;
+
+    const char* stall_reason = nullptr;
+    if (input_debt_stall) {
+        stall_reason = "input_debt";
+    } else if (missing_input_stall) {
+        stall_reason = "no_remote_input";
+    } else if (clock_drift_stall) {
+        stall_reason = "clock_drift";
+    } else {
+        sRollbackNetplay.netplay_pace_stall_streak = 0;
+        sRollbackNetplay.netplay_pace_sleep_us = kNetplayBasePaceSleepUs;
+        return false;
+    }
+
+    if (hard_stall) {
+        sRollbackNetplay.netplay_pace_stalls++;
+        sRollbackNetplay.netplay_pace_stall_streak++;
+        sRollbackNetplay.netplay_pace_stall_max_streak =
+            std::max(sRollbackNetplay.netplay_pace_stall_max_streak,
+                     sRollbackNetplay.netplay_pace_stall_streak);
         if (!sRollbackNetplay.netplay_has_pace_stall_log_frame ||
             sRollbackNetplay.netplay_last_pace_stall_log_frame != sRollbackNetplay.battle_frame) {
-            ssb64::NetplayDebugLog("W f=%u rp=%u lr=none lead>%u cap=%u\n",
+            ssb64::NetplayDebugLog("W f=%u rp=%u reason=%s action=hard_stall lri=%s%u pd=%u pcap=%u hpcap=%u rc=%s%u cd=%u ccap=%u hccap=%u delay=%u st=%u streak=%u sleep=%u over=%u max=%u\n",
                                    sRollbackNetplay.battle_frame,
                                    remote_player_index,
+                                   stall_reason,
+                                   has_remote_input ? "" : "none/",
+                                   has_remote_input ? latest_remote_input_frame : 0,
+                                   prediction_debt,
                                    kNetplayMaxPredictionFrames,
-                                   kNetplayMaxPredictionFrames);
+                                   kNetplayHardPredictionStallFrames,
+                                   has_remote_clock ? "" : "none/",
+                                   has_remote_clock ? remote_clock_frame : 0,
+                                   clock_delta,
+                                   kNetplayClockDriftStallFrames,
+                                   kNetplayHardClockDriftStallFrames,
+                                   sRollbackNetplay.netplay_frame_delay,
+                                   sRollbackNetplay.netplay_pace_stalls,
+                                   sRollbackNetplay.netplay_pace_stall_streak,
+                                   pace_sleep_us,
+                                   pace_overage,
+                                   sRollbackNetplay.netplay_pace_stall_max_streak);
             sRollbackNetplay.netplay_has_pace_stall_log_frame = true;
             sRollbackNetplay.netplay_last_pace_stall_log_frame = sRollbackNetplay.battle_frame;
         }
         return true;
     }
 
-    if (sRollbackNetplay.battle_frame <= latest_remote_frame + kNetplayMaxPredictionFrames) {
+    if (!sRollbackNetplay.netplay_has_pace_stall_log_frame ||
+        sRollbackNetplay.netplay_last_pace_stall_log_frame != sRollbackNetplay.battle_frame) {
+        sRollbackNetplay.netplay_pace_stall_streak = 0;
+    }
+    if (sRollbackNetplay.netplay_pace_stall_streak >= same_frame_stall_budget) {
+        ssb64::NetplayDebugLog("W f=%u rp=%u reason=%s action=advance lri=%s%u pd=%u pcap=%u rc=%s%u cd=%u ccap=%u delay=%u st=%u streak=%u budget=%u sleep=%u over=%u max=%u\n",
+                               sRollbackNetplay.battle_frame,
+                               remote_player_index,
+                               stall_reason,
+                               has_remote_input ? "" : "none/",
+                               has_remote_input ? latest_remote_input_frame : 0,
+                               prediction_debt,
+                               kNetplayMaxPredictionFrames,
+                               has_remote_clock ? "" : "none/",
+                               has_remote_clock ? remote_clock_frame : 0,
+                               clock_delta,
+                               kNetplayClockDriftStallFrames,
+                               sRollbackNetplay.netplay_frame_delay,
+                               sRollbackNetplay.netplay_pace_stalls,
+                               sRollbackNetplay.netplay_pace_stall_streak,
+                               same_frame_stall_budget,
+                               pace_sleep_us,
+                               pace_overage,
+                               sRollbackNetplay.netplay_pace_stall_max_streak);
+        sRollbackNetplay.netplay_pace_stall_streak = 0;
         return false;
     }
 
+    sRollbackNetplay.netplay_pace_stalls++;
+    sRollbackNetplay.netplay_pace_stall_streak++;
+    sRollbackNetplay.netplay_pace_stall_max_streak =
+        std::max(sRollbackNetplay.netplay_pace_stall_max_streak,
+                 sRollbackNetplay.netplay_pace_stall_streak);
     if (!sRollbackNetplay.netplay_has_pace_stall_log_frame ||
         sRollbackNetplay.netplay_last_pace_stall_log_frame != sRollbackNetplay.battle_frame) {
-        ssb64::NetplayDebugLog("W f=%u rp=%u lr=%u lead=%u cap=%u\n",
+        ssb64::NetplayDebugLog("W f=%u rp=%u reason=%s action=stall lri=%s%u pd=%u pcap=%u rc=%s%u cd=%u ccap=%u delay=%u st=%u streak=%u budget=%u sleep=%u over=%u max=%u\n",
                                sRollbackNetplay.battle_frame,
                                remote_player_index,
-                               latest_remote_frame,
-                               sRollbackNetplay.battle_frame - latest_remote_frame,
-                               kNetplayMaxPredictionFrames);
+                               stall_reason,
+                               has_remote_input ? "" : "none/",
+                               has_remote_input ? latest_remote_input_frame : 0,
+                               prediction_debt,
+                               kNetplayMaxPredictionFrames,
+                               has_remote_clock ? "" : "none/",
+                               has_remote_clock ? remote_clock_frame : 0,
+                               clock_delta,
+                               kNetplayClockDriftStallFrames,
+                               sRollbackNetplay.netplay_frame_delay,
+                               sRollbackNetplay.netplay_pace_stalls,
+                               sRollbackNetplay.netplay_pace_stall_streak,
+                               same_frame_stall_budget,
+                               pace_sleep_us,
+                               pace_overage,
+                               sRollbackNetplay.netplay_pace_stall_max_streak);
         sRollbackNetplay.netplay_has_pace_stall_log_frame = true;
         sRollbackNetplay.netplay_last_pace_stall_log_frame = sRollbackNetplay.battle_frame;
     }
 
     return true;
+}
+
+std::uint32_t rollback_netplay_get_pace_sleep_us()
+{
+    return std::max(kNetplayBasePaceSleepUs,
+                    std::min(sRollbackNetplay.netplay_pace_sleep_us, kNetplayMaxPaceSleepUs));
+}
+
+void rollback_netplay_submit_physical_local_input(const void* pad, std::size_t pad_size)
+{
+    if (pad == nullptr ||
+        pad_size == 0 ||
+        !sRollbackNetplay.battle_active ||
+        !sRollbackNetplay.netplay_match_active ||
+        sRollbackNetplay.playback_active ||
+        !ssb64::NetplayIsMatchActive()) {
+        return;
+    }
+
+    const std::size_t copy_size = std::min<std::size_t>(pad_size, kRollbackMaxPadBytes);
+    const std::uint32_t local_player_index = sRollbackNetplay.netplay_local_player_index;
+
+    if (!sRollbackNetplay.netplay_has_local_input_producer_frame) {
+        sRollbackNetplay.netplay_next_local_input_producer_frame = sRollbackNetplay.battle_frame;
+        sRollbackNetplay.netplay_has_local_input_producer_frame = true;
+    }
+
+    if (sRollbackNetplay.netplay_next_local_input_producer_frame < sRollbackNetplay.battle_frame) {
+        sRollbackNetplay.netplay_next_local_input_producer_frame = sRollbackNetplay.battle_frame;
+    }
+
+    if (sRollbackNetplay.rollback_simulation_active &&
+        sRollbackNetplay.netplay_next_local_input_producer_frame <= sRollbackNetplay.rollback_simulation_target) {
+        sRollbackNetplay.netplay_next_local_input_producer_frame =
+            sRollbackNetplay.rollback_simulation_target + 1;
+    }
+
+    const std::uint32_t producer_frame = sRollbackNetplay.netplay_next_local_input_producer_frame;
+    const std::uint32_t execution_frame = producer_frame + sRollbackNetplay.netplay_frame_delay;
+
+    if (kNetplayVerboseInputLog) {
+        ssb64::NetplayDebugLog("Q f=%u pf=%u hf=%u ef=%u d=%u p=%u h=%08x b=%08x r=%u\n",
+                               sRollbackNetplay.battle_frame,
+                               producer_frame,
+                               sRollbackNetplay.host_frame,
+                               execution_frame,
+                               sRollbackNetplay.netplay_frame_delay,
+                               local_player_index,
+                               rollback_hash_pad_bytes(pad, copy_size),
+                               rollback_pad_head_bytes(pad, copy_size),
+                               sRollbackNetplay.rollback_simulation_active ? 1 : 0);
+    }
+
+    ssb64::NetplaySubmitLocalPad(execution_frame,
+                                 local_player_index,
+                                 pad,
+                                 copy_size,
+                                 producer_frame);
+    sRollbackNetplay.netplay_has_local_input_submit_frame = true;
+    sRollbackNetplay.netplay_last_local_input_submit_frame = producer_frame;
+    sRollbackNetplay.netplay_next_local_input_producer_frame = producer_frame + 1;
+}
+
+void rollback_netplay_submit_last_local_input()
+{
+    if (!sRollbackNetplay.netplay_has_last_physical_local_pad) {
+        return;
+    }
+
+    rollback_netplay_submit_physical_local_input(sRollbackNetplay.netplay_last_physical_local_pad,
+                                                sRollbackNetplay.netplay_last_physical_local_pad_size);
+}
+
+void rollback_netplay_resend_local_input()
+{
+    if (!sRollbackNetplay.battle_active ||
+        !sRollbackNetplay.netplay_match_active ||
+        sRollbackNetplay.playback_active ||
+        !ssb64::NetplayIsMatchActive()) {
+        return;
+    }
+
+    ssb64::NetplayResendLocalPads(sRollbackNetplay.netplay_local_player_index,
+                                  sRollbackNetplay.battle_frame);
 }
 
 void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_t pad_stride)
@@ -1535,8 +1797,13 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
     const std::uint32_t physical_local_input_index = 0;
     std::uint8_t physical_local_pad[kRollbackMaxPadBytes]{};
     char input_sources[kRollbackMaxControllers] = {'N', 'N', 'N', 'N'};
-    if (network_match && controller_count > physical_local_input_index) {
+    if (network_match &&
+        !sRollbackNetplay.rollback_simulation_active &&
+        controller_count > physical_local_input_index) {
         std::memcpy(physical_local_pad, pad_bytes + (physical_local_input_index * pad_stride), copy_size);
+        std::memcpy(sRollbackNetplay.netplay_last_physical_local_pad, physical_local_pad, copy_size);
+        sRollbackNetplay.netplay_last_physical_local_pad_size = copy_size;
+        sRollbackNetplay.netplay_has_last_physical_local_pad = true;
     }
     if (network_match && kNetplayVerboseInputLog && controller_count > 0) {
         std::uint32_t slot_hashes[kRollbackMaxControllers]{};
@@ -1597,31 +1864,10 @@ void rollback_netplay_capture_pads(void* pads, std::size_t pad_count, std::size_
         return;
     }
 
-    if (network_match && controller_count > local_player_index) {
-        const bool should_submit_local_pad =
-            !sRollbackNetplay.netplay_has_local_input_producer_host_frame ||
-            sRollbackNetplay.host_frame != sRollbackNetplay.netplay_local_input_producer_host_frame;
-        const std::uint32_t producer_frame = sRollbackNetplay.battle_frame;
-        const std::uint32_t execution_frame = producer_frame + sRollbackNetplay.netplay_frame_delay;
-        if (should_submit_local_pad) {
-            if (kNetplayVerboseInputLog) {
-                ssb64::NetplayDebugLog("Q f=%u hf=%u pf=%u ef=%u p=%u h=%08x b=%08x\n",
-                                       sRollbackNetplay.battle_frame,
-                                       sRollbackNetplay.host_frame,
-                                       producer_frame,
-                                       execution_frame,
-                                       local_player_index,
-                                       rollback_hash_pad_bytes(physical_local_pad, copy_size),
-                                       rollback_pad_head_bytes(physical_local_pad, copy_size));
-            }
-            ssb64::NetplaySubmitLocalPad(execution_frame,
-                                         local_player_index,
-                                         physical_local_pad,
-                                         copy_size);
-            sRollbackNetplay.netplay_has_local_input_producer_host_frame = true;
-            sRollbackNetplay.netplay_local_input_producer_host_frame = sRollbackNetplay.host_frame;
-            sRollbackNetplay.netplay_local_input_producer_frame = producer_frame + 1;
-        }
+    if (network_match &&
+        !sRollbackNetplay.rollback_simulation_active &&
+        controller_count > local_player_index) {
+        rollback_netplay_submit_physical_local_input(physical_local_pad, copy_size);
     }
 
     for (std::size_t controller_index = 0; controller_index < controller_count; controller_index++) {
@@ -1850,10 +2096,14 @@ bool rollback_netplay_start_synced_match(std::uint32_t p1_character,
     sRollbackNetplay.netplay_frame_delay = frame_delay;
     sRollbackNetplay.netplay_hash_audit_until = 120;
     sRollbackNetplay.netplay_has_last_remote_pad = false;
-    sRollbackNetplay.netplay_has_local_input_producer_host_frame = false;
-    sRollbackNetplay.netplay_local_input_producer_host_frame = 0;
-    sRollbackNetplay.netplay_local_input_producer_frame = 0;
+    sRollbackNetplay.netplay_has_local_input_submit_frame = false;
+    sRollbackNetplay.netplay_last_local_input_submit_frame = UINT32_MAX;
+    sRollbackNetplay.netplay_has_local_input_producer_frame = false;
+    sRollbackNetplay.netplay_next_local_input_producer_frame = 0;
+    sRollbackNetplay.netplay_has_last_physical_local_pad = false;
+    sRollbackNetplay.netplay_last_physical_local_pad_size = 0;
     std::memset(sRollbackNetplay.netplay_last_remote_pad, 0, sizeof(sRollbackNetplay.netplay_last_remote_pad));
+    std::memset(sRollbackNetplay.netplay_last_physical_local_pad, 0, sizeof(sRollbackNetplay.netplay_last_physical_local_pad));
 
     if (sRollbackNetplay.record_netplay_replays) {
         const char* replay_prefix = (local_player_index == 0) ? "netplay_host" : "netplay_client";
@@ -1891,12 +2141,8 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
         std::uint32_t mispredict_frame = 0;
         if (ssb64::NetplayConsumeMispredictFrame(&mispredict_frame)) {
             if (mispredict_frame <= sRollbackNetplay.battle_frame) {
-                std::uint32_t target_frame = sRollbackNetplay.battle_frame;
-                std::uint32_t rollback_window = (sRollbackNetplay.battle_frame - mispredict_frame) + 1;
-                if (mispredict_frame == sRollbackNetplay.battle_frame) {
-                    target_frame = sRollbackNetplay.battle_frame + 1;
-                    rollback_window = 2;
-                }
+                const std::uint32_t target_frame = sRollbackNetplay.battle_frame;
+                const std::uint32_t rollback_window = (sRollbackNetplay.battle_frame - mispredict_frame) + 1;
                 rollback_log("SSB64 netplay: remote input mismatch frame=%u target=%u window=%u\n",
                              mispredict_frame,
                              target_frame,
@@ -2120,10 +2366,11 @@ void rollback_netplay_end_frame(std::uint32_t host_frame)
                          sRollbackNetplay.rollback_simulation_target,
                          static_cast<unsigned long long>(state_hash.state));
         }
+        const std::uint32_t record_commit_delay = rollback_record_commit_delay_frames();
         if (!sRollbackNetplay.rollback_simulation_active &&
-            sRollbackNetplay.battle_frame >= kRollbackReplayCommitDelayFrames) {
+            sRollbackNetplay.battle_frame >= record_commit_delay) {
             const std::uint32_t commit_through_frame =
-                sRollbackNetplay.battle_frame - kRollbackReplayCommitDelayFrames;
+                sRollbackNetplay.battle_frame - record_commit_delay;
             rollback_commit_recording_frames(commit_through_frame);
             rollback_commit_netplay_hashes(commit_through_frame);
         }

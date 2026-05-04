@@ -284,6 +284,12 @@ static int sDLSubmitsThisFrame = 0;
 
 extern "C" void port_submit_display_list(void *dl)
 {
+	if (rollback_netplay_is_resim_active() != 0 &&
+	    rollback_netplay_get_battle_frame() != rollback_netplay_get_resim_target_frame()) {
+		sDLSubmitsThisFrame++;
+		return;
+	}
+
 	/* Lazy-init the GBI trace system on first DL submit. Always install
 	 * the callback because Phase 3's per-DL cost model also runs through
 	 * it — gbi_trace_log_cmd is the no-op fast path when tracing is off. */
@@ -384,6 +390,61 @@ void PortGameInit(void)
 }
 
 static int sFrameCount = 0;
+
+static bool port_run_simulation_frame(unsigned int begin_host_frame, unsigned int end_host_frame, bool pump_window_events, bool allow_netplay_stall)
+{
+	rollback_netplay_begin_frame(begin_host_frame);
+
+	if (pump_window_events) {
+		auto context = Ship::Context::GetInstance();
+		if (context) {
+			auto window = context->GetWindow();
+			if (window) {
+				window->HandleEvents();
+			}
+		}
+    }
+
+    if (allow_netplay_stall && rollback_netplay_should_stall_frame()) {
+        rollback_netplay_resend_local_input();
+        std::this_thread::sleep_for(std::chrono::microseconds(rollback_netplay_get_pace_sleep_us()));
+        return false;
+    }
+
+	port_vi_simulate_vblank();
+	osSendMesg(&gSYSchedulerTaskMesgQueue, port_make_os_mesg_int(INTR_VRETRACE), OS_MESG_NOBLOCK);
+	port_resume_service_threads();
+	rollback_netplay_end_frame(end_host_frame);
+	return true;
+}
+
+static void port_run_rollback_catchup(void)
+{
+	constexpr int kMaxCatchupFrames = 128;
+
+	for (int catchup_frame = 0;
+	     rollback_netplay_is_resim_active() != 0 && catchup_frame < kMaxCatchupFrames;
+	     catchup_frame++) {
+		const bool advanced = port_run_simulation_frame(
+			static_cast<unsigned int>(sFrameCount),
+			static_cast<unsigned int>(sFrameCount),
+			false,
+			false);
+		if (!advanced) {
+			break;
+		}
+		if (rollback_netplay_is_resim_active() != 0) {
+			sDLSubmitsThisFrame = 0;
+		}
+	}
+
+	if (rollback_netplay_is_resim_active() != 0) {
+		port_log("SSB64 rollback: catch-up aborted after %d frames at battle=%u target=%u\n",
+		         kMaxCatchupFrames,
+		         rollback_netplay_get_battle_frame(),
+		         rollback_netplay_get_resim_target_frame());
+	}
+}
 
 /* ========================================================================= */
 /*  Screenshot capture (env-var driven)                                      */
@@ -492,49 +553,16 @@ void PortPushFrame(void)
 	/* Capture the wall-clock start of this PortPushFrame for the
 	 * frame-pacing fallback below. */
 	auto frameStart = std::chrono::steady_clock::now();
-	rollback_netplay_begin_frame(static_cast<unsigned int>(sFrameCount));
 
-	/* Pump SDL events so the window stays responsive and WindowIsRunning
-	 * detects the close button. HandleEvents also updates controller state. */
-	auto context = Ship::Context::GetInstance();
-	if (context) {
-		auto window = context->GetWindow();
-		if (window) {
-			window->HandleEvents();
-		}
-	}
-
-	if (rollback_netplay_should_stall_frame()) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	const int nextFrameCount = sFrameCount + 1;
+	if (!port_run_simulation_frame(static_cast<unsigned int>(sFrameCount),
+	                               static_cast<unsigned int>(nextFrameCount),
+	                               true,
+	                               true)) {
 		return;
 	}
-
-	/* Propagate the previous frame's queued framebuffer (if any) to VI's
-	 * "current" slot. The scheduler's CheckReadyFramebuffer fnCheck reads
-	 * osViGetCurrent/NextFramebuffer to decide whether the slot the game
-	 * wants to draw into is still locked by VI; without this rotation
-	 * those getters would always report NULL and the scheduler would
-	 * never stall, so the intentional freeze frames during fighter
-	 * intros and the desk-to-stage transition would never appear. Run
-	 * this BEFORE posting INTR_VRETRACE so old gfx completions are
-	 * delivered before the next game tick can tear down scene memory. */
-	port_vi_simulate_vblank();
-
-	/* Post a VI retrace event to the scheduler's message queue. See
-	 * port_make_os_mesg_int() above for why we don't just write
-	 * `(OSMesg)INTR_VRETRACE` here. */
-	osSendMesg(&gSYSchedulerTaskMesgQueue, port_make_os_mesg_int(INTR_VRETRACE), OS_MESG_NOBLOCK);
-
-	/* Resume all service thread coroutines that are waiting for messages.
-	 * This runs multiple rounds to handle cascading messages:
-	 *   Round 1: Scheduler picks up VRETRACE, sends ticks to clients
-	 *   Round 2: Controller reads input, game logic runs one frame
-	 *   Round 3+: Display list submitted, scheduler processes GFX task, etc.
-	 * Each thread runs until it yields at osRecvMesg(BLOCK) on empty queue. */
-	port_resume_service_threads();
-
-	sFrameCount++;
-	rollback_netplay_end_frame(static_cast<unsigned int>(sFrameCount));
+	sFrameCount = nextFrameCount;
+	port_run_rollback_catchup();
 
 	/* VI-style idle presentation: when no gfx task was submitted this VI,
 	 * original hardware still scans out the current RDRAM framebuffer.
