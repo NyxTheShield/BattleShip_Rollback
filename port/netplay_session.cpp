@@ -905,6 +905,16 @@ bool ParseCommit(const char* message, std::uint32_t expected_nonce, std::uint32_
     return true;
 }
 
+bool ParseCommitAck(const char* message, std::uint32_t expected_nonce)
+{
+    unsigned int magic = 0;
+    unsigned int nonce = 0;
+    if (std::sscanf(message, "BSNP1 COMMITACK %x %x", &magic, &nonce) != 2) {
+        return false;
+    }
+    return magic == kNetplayMagic && nonce == expected_nonce;
+}
+
 bool ParseGoAck(const char* message, std::uint32_t expected_nonce)
 {
     unsigned int magic = 0;
@@ -1281,14 +1291,51 @@ void HostThread(std::uint32_t character,
         NetplayDebugLog("GO rtt=%u commit=%u wait=%u\n", rtt_ms, commit_delay_ms, host_wait_ms);
         const auto start_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(host_wait_ms);
         std::uint32_t commit_count = 0;
+        bool got_commit_ack = false;
         while (!sNetplayStop.load() && std::chrono::steady_clock::now() < start_deadline) {
             sendto(socket_handle, commit_message, static_cast<int>(std::strlen(commit_message)), 0,
                    reinterpret_cast<sockaddr*>(&peer_address), peer_length);
             commit_count++;
-            PollInputPackets(socket_handle);
+
+            for (int drain_count = 0; drain_count < 64 && !sNetplayStop.load(); drain_count++) {
+                char commit_ack_buffer[256]{};
+                sockaddr_in commit_ack_address{};
+#ifdef _WIN32
+                int commit_ack_length = sizeof(commit_ack_address);
+#else
+                socklen_t commit_ack_length = sizeof(commit_ack_address);
+#endif
+                const int commit_ack_received = recvfrom(socket_handle,
+                                                         commit_ack_buffer,
+                                                         sizeof(commit_ack_buffer) - 1,
+                                                         0,
+                                                         reinterpret_cast<sockaddr*>(&commit_ack_address),
+                                                         &commit_ack_length);
+                if (commit_ack_received <= 0) {
+                    break;
+                }
+                commit_ack_buffer[commit_ack_received] = '\0';
+                if (ParseCommitAck(commit_ack_buffer, start_nonce)) {
+                    got_commit_ack = true;
+                    continue;
+                }
+                if (ParseGoAck(commit_ack_buffer, start_nonce)) {
+                    continue;
+                }
+                if (commit_ack_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
+                    auto* input_packet = reinterpret_cast<NetplayInputPacket*>(commit_ack_buffer);
+                    if (std::memcmp(input_packet->tag, "BNI1", 4) == 0) {
+                        StoreRemoteInput(*input_packet);
+                    }
+                }
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
-        NetplayDebugLog("GC n=%u\n", commit_count);
+        NetplayDebugLog("GC n=%u ack=%d\n", commit_count, got_commit_ack ? 1 : 0);
+        if (!got_commit_ack) {
+            SetStatus("Waiting for connection");
+            continue;
+        }
         SetPendingStart(start);
 
         while (!sNetplayStop.load()) {
@@ -1421,6 +1468,7 @@ void JoinThread(std::string ip,
                   ClampDelay(frame_delay));
     char ack_message[64]{};
     char go_ack_message[64]{};
+    char commit_ack_message[64]{};
     while (!sNetplayStop.load()) {
         const auto join_loop_now = std::chrono::steady_clock::now();
         if (use_traversal && traversal.has_host &&
@@ -1483,6 +1531,7 @@ void JoinThread(std::string ip,
         }
         std::snprintf(ack_message, sizeof(ack_message), "BSNP1 ACK %08x %08x", kNetplayMagic, start_nonce);
         std::snprintf(go_ack_message, sizeof(go_ack_message), "BSNP1 GOACK %08x %08x", kNetplayMagic, start_nonce);
+        std::snprintf(commit_ack_message, sizeof(commit_ack_message), "BSNP1 COMMITACK %08x %08x", kNetplayMagic, start_nonce);
 
         PublishSocket(socket_handle, host_address);
         SetStatus("Syncing match");
@@ -1560,6 +1609,10 @@ void JoinThread(std::string ip,
                 commit_buffer[commit_received] = '\0';
                 if (ParseCommit(commit_buffer, start_nonce, &start_delay_ms)) {
                     NetplayDebugLog("JC ok attempt=%d wait=%u\n", attempt, start_delay_ms);
+                    for (int ack_attempt = 0; ack_attempt < 8; ack_attempt++) {
+                        sendto(socket_handle, commit_ack_message, static_cast<int>(std::strlen(commit_ack_message)), 0,
+                               reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
+                    }
                     got_commit = true;
                     break;
                 }
@@ -1593,7 +1646,7 @@ void JoinThread(std::string ip,
         const auto start_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(start_delay_ms);
         std::uint32_t go_ack_count = 0;
         while (!sNetplayStop.load() && std::chrono::steady_clock::now() < start_deadline) {
-            sendto(socket_handle, go_ack_message, static_cast<int>(std::strlen(go_ack_message)), 0,
+            sendto(socket_handle, commit_ack_message, static_cast<int>(std::strlen(commit_ack_message)), 0,
                    reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
             go_ack_count++;
 
@@ -1614,6 +1667,14 @@ void JoinThread(std::string ip,
                 countdown_buffer[countdown_received] = '\0';
                 std::uint32_t duplicate_go_delay_ms = 0;
                 if (ParseGo(countdown_buffer, start_nonce, &duplicate_go_delay_ms)) {
+                    sendto(socket_handle, go_ack_message, static_cast<int>(std::strlen(go_ack_message)), 0,
+                           reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
+                    continue;
+                }
+                std::uint32_t duplicate_commit_delay_ms = 0;
+                if (ParseCommit(countdown_buffer, start_nonce, &duplicate_commit_delay_ms)) {
+                    sendto(socket_handle, commit_ack_message, static_cast<int>(std::strlen(commit_ack_message)), 0,
+                           reinterpret_cast<sockaddr*>(&host_address), sizeof(host_address));
                     continue;
                 }
                 if (countdown_received >= static_cast<int>(offsetof(NetplayInputPacket, pad))) {
@@ -2026,10 +2087,14 @@ bool NetplayConsumeMispredictFrame(std::uint32_t* out_frame)
 
 void NetplayDebugLog(const char* fmt, ...)
 {
+#ifdef NDEBUG
+    (void)fmt;
+#else
     va_list args;
     va_start(args, fmt);
     DebugLogLine(fmt, args);
     va_end(args);
+#endif
 }
 
 const char* NetplayGetStatus()
